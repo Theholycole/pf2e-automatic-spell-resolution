@@ -15,6 +15,15 @@ export async function applyDamageWithReceipt(actor, options, applicationId) {
         const context = message.flags?.pf2e?.context;
         if (context?.type === "damage-taken" && context.options?.includes(marker)) receipts.push(message);
     });
+    // (2026-12-20 live check, Astra's Spell review 1: PF2e posts "X takes N damage" for everyone unless its secret-damage setting is on,
+    // whatever the token's visibility — a GM-hidden target's is whispered to the GMs before it is created, so no player ever gets it.)
+    const token = options.token?.document ?? options.token ?? null;
+    const secretHook = token?.hidden === true ? Hooks.on("preCreateChatMessage", message => {
+        const context = message.flags?.pf2e?.context;
+        if (context?.type !== "damage-taken" || !context.options?.includes(marker)) return;
+        const gms = (game.users?.filter?.(user => user.isGM) ?? []).map(user => user.id);
+        message.updateSource({ whisper: gms });
+    }) : null;
     try {
         // (The roll's damage types among its options, as PF2e's own rolled damage carries them: what reads the damage-taken message — a life link
         // moving it on, a fury's curse — knows its type without asking the GM.)
@@ -50,6 +59,7 @@ export async function applyDamageWithReceipt(actor, options, applicationId) {
     } finally {
         Hooks.off("updateActor", updateHook);
         Hooks.off("createChatMessage", chatHook);
+        if (secretHook !== null) Hooks.off("preCreateChatMessage", secretHook);
     }
 }
 

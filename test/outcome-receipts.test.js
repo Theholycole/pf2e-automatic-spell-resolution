@@ -63,6 +63,32 @@ test("native receipts use PF2e damageTaken including overkill and temp HP, never
     assert.equal(confirmedDamageSummary(state).incomplete, true);
 });
 
+test("a GM-hidden target's damage-taken message is whispered to the GMs before it is created (2026-12-20 live check)", async t => {
+    const previous = { Hooks: globalThis.Hooks, game: globalThis.game };
+    t.after(() => Object.assign(globalThis, previous));
+    const hooks = new Map();
+    globalThis.Hooks = { on(event, fn) { hooks.set(event, fn); return fn; }, off(event) { hooks.delete(event); } };
+    globalThis.game = { user: { id: "gm" }, users: [{ id: "gm", isGM: true }, { id: "gm2", isGM: true }, { id: "player", isGM: false }] };
+    const created = [];
+    const actor = { uuid: "Actor.a", async applyDamage({ rollOptions }) {
+        const message = { id: `receipt-${created.length}`, whisper: [], flags: { pf2e: {
+            appliedDamage: { uuid: this.uuid, updates: [{ path: "system.attributes.hp.value", value: 5 }] },
+            context: { type: "damage-taken", options: [...rollOptions] } } },
+            updateSource(changes) { Object.assign(this, changes); } };
+        hooks.get("preCreateChatMessage")?.(message);
+        created.push(message);
+        hooks.get("updateActor")(this, {}, { damageTaken: 5 }, "gm");
+        hooks.get("createChatMessage")(message);
+    } };
+    await applyDamageWithReceipt(actor, { token: { document: { hidden: true } } }, "hidden-step");
+    assert.deepEqual(created[0].whisper, ["gm", "gm2"]);
+    assert.equal(hooks.size, 0);
+    // A visible target's stays PF2e's own (public unless PF2e's secret-damage setting says otherwise).
+    await applyDamageWithReceipt(actor, { token: { document: { hidden: false } } }, "visible-step");
+    assert.deepEqual(created[1].whisper, []);
+    assert.equal(hooks.size, 0);
+});
+
 test("native persistent-only receipt contributes zero and ambiguous concurrent updates require review", async t => {
     const previous = { Hooks: globalThis.Hooks, game: globalThis.game };
     t.after(() => Object.assign(globalThis, previous));
