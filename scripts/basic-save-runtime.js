@@ -2057,7 +2057,19 @@ function healBackHTML(state) {
         <button type="button" class="pf2e-auto-save-button" data-save-action="heal-back" data-message-id="${escapeHTML(state.messageId)}">Heal the targeted creature</button></div>`;
 }
 
+// (2026-12-20, Astra's Spell review 2: a cast lost after its card was made — countered, disrupted — is checked again at the GM's final
+// decision and before each target's results; its card then only says so, with what had already been applied.)
+const lostOf = (state) => (state?.sourceMessageId ? game.messages?.get?.(state.sourceMessageId)?.getFlag?.(MODULE_ID, "spellLost") ?? null : null);
+function renderLostCard(state) {
+    const applied = state.targets.filter(target => target.applicationStatus === "applied").map(target => escapeHTML(target.name));
+    return `<section class="pf2e-auto-runtime-card pf2e-auto-basic-save-card">
+        <header><strong>${escapeHTML(state.spellName)}</strong></header>
+        <p class="warning"><strong>Cancelled:</strong> the spell was lost (${escapeHTML(state.lost.reason ?? "lost")}); nothing more is applied.${applied.length ? ` Already applied before it was lost: ${applied.join(", ")}.` : ""}</p>
+    </section>`;
+}
+
 function renderCard(state) {
+    if (state.lost) return renderLostCard(state);
     const readiness = saveCollectionReadiness(state);
     const collecting = state.status === "collecting";
     const unrolledSaves = state.targets.flatMap(target => {
@@ -2120,7 +2132,7 @@ function renderCard(state) {
                 title="Shift-click toggles PF2e's save dialog."
                 ${target.applicationStatus !== "pending" || !collecting ? "disabled" : ""}>
                 <i class="fa-solid fa-dice-d20"></i> ${state.saveStatistic === "strike" ? (target.degree ? "Read Strike Again" : "Read Strike Result") : state.saveStatistic === "spell-attack" ? (target.degree ? "Roll Attack Again" : "Roll Spell Attack") : target.degree ? "Roll Save Again" : `Roll ${escapeHTML(state.saveChoice?.length ? `${state.saveChoice.join(" or ")} (better)` : state.saveStatistic)} Save`}
-            </button>${target.supportsHeroPoints && target.degree && collecting ? `<button type="button" class="pf2e-auto-save-button"
+            </button>${target.supportsHeroPoints && target.degree && collecting && !["spell-attack", "strike"].includes(state.saveStatistic) ? `<button type="button" class="pf2e-auto-save-button"
                 data-save-action="hero-reroll" data-message-id="${escapeHTML(state.messageId)}" data-target-id="${escapeHTML(target.id)}" data-save-stage="primary">
                 <i class="fa-solid fa-circle-h"></i> Hero Point Reroll
             </button>` : ""}${target.secondary ? `<div class="pf2e-auto-secondary-save"><strong>Secondary ${escapeHTML(secondarySaveForTarget(state, target)?.check?.statistic ?? "")} save</strong>
@@ -3516,6 +3528,7 @@ export class BasicSaveRuntime {
         let state = stateFromCard(card);
         if (!state) throw new Error("The save-resolution state is missing.");
         if (!isCardCoordinator(card)) throw new Error("The active GM must finalize this cast.");
+        await this.#refuseIfLost(card, state);
         const readiness = saveCollectionReadiness(state);
         if (!readiness.ready) throw new Error(`${state.spellName}: ${readiness.reason}`);
         state.status = "finalizing";
@@ -4178,6 +4191,7 @@ export class BasicSaveRuntime {
         const state = stateFromCard(card);
         if (!state) throw new Error("The save-resolution state is missing.");
         if (!isCardCoordinator(card)) throw new Error("The active GM must confirm and apply this cast's results.");
+        await this.#refuseIfLost(card, state);
         const readiness = basicSaveReadiness(state);
         if (!readiness.ready) throw new Error(`${state.spellName}: ${readiness.reason}`);
         const resolvedTargets = await Promise.all(state.targets.map(target => targetParticipates(target)
@@ -4526,6 +4540,7 @@ export class BasicSaveRuntime {
             for (let index = 0; index < state.targets.length; index++) {
                 const target = state.targets[index];
                 if (target.applicationStatus === "applied" || !targetParticipates(target)) continue;
+                await this.#refuseIfLost(card, state);
                 const { actor, token } = resolvedTargets[index];
                 target.applicationStatus = "applying";
                 target.damageResults ??= [];
@@ -5883,6 +5898,15 @@ export class BasicSaveRuntime {
             await this.#updateCard(card, state).catch(() => {});
             throw error;
         }
+    }
+
+    async #refuseIfLost(card, state) {
+        const lost = state.lost ?? lostOf(state);
+        if (!lost) return;
+        state.lost = { reason: lost.reason ?? "lost" };
+        state.status = "cancelled";
+        await this.#updateCard(card, state).catch(() => {});
+        throw new Error(`The spell was lost (${state.lost.reason}); it has no effect.`);
     }
 
     async #updateCard(card, state) {

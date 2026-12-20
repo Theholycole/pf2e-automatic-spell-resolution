@@ -36,6 +36,10 @@ export function saveButtonRole(button, card, user) {
     const owns = uuid => { try { const doc = uuid ? fromUuidSync(uuid) : null; return !!doc?.testUserPermission?.(user, "OWNER"); } catch (_) { return false; } };
     if (CASTER_SAVE_ACTIONS.has(action)) return owns(state.sourceActorUuid) ? "caster" : "hidden";
     if (TARGET_SAVE_ACTIONS.has(action)) {
+        // (2026-12-20, Astra's Spell review 4: a spell attack's or a Strike's primary roll is the caster's — who rolls it sees it; its Hero
+        // Point reroll is PF2e's own on the attack, so none here. A secondary save stays the target's.)
+        const attack = ["spell-attack", "strike"].includes(state.saveStatistic) && button.dataset.saveStage !== "secondary";
+        if (attack) return action === "roll-save" && owns(state.sourceActorUuid) ? "caster" : "hidden";
         const target = (state.targets ?? []).find(entry => entry.id === button.dataset.targetId);
         return target && owns(target.actorUuid) ? "target" : "hidden";
     }
