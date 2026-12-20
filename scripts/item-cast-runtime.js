@@ -1,3 +1,4 @@
+import { withClaim } from "./claims.js";
 // Items that cast an official spell with numbers of their own (src/compiler/item-casts.js), at the table (the spell features audit, batch F5,
 // 2026-10-05): the spellhearts, and the weapons and charms that cast one spell; and the Spell Reservoir rune, which stores a spell and releases it on a
 // hit with the item's DC.
@@ -130,21 +131,31 @@ export async function castFromItem(item, index = 0, { host: hostOverride = null 
 }
 const itemCastRunning = new Set(), itemCastSpent = new Map();
 async function limitedItemCast(item, index, cast, run) {
+    // (Batch 10: claimed from the GM per item and cast, so two clients can't both spend it; read fresh inside the claim.)
+    return withClaim(item, `cast-${index}`, async () => limitedItemCastNow((await fromUuid(item.uuid).catch(() => null)) ?? item, index, cast, run), { once: false });
+}
+async function limitedItemCastNow(item, index, cast, run) {
     const key = `${item.uuid}:${index}`;
     if (itemCastRunning.has(key)) throw new Error(`${item.name}: ${cast.name} is already being cast.`);
     const frequency = item.system?.frequency;
     const tracked = frequency && Number(frequency.max) > 0;
     const now = Number(game.time?.worldTime ?? 0);
     const last = item.flags?.[MODULE_ID]?.itemCastUsed?.[index] ?? itemCastSpent.get(key);
+    // (Its frequency's own period — once per hour, per day, per minute, per round —; one this can't time, the GM's to track.)
+    const period = { round: 6, turn: 6, minute: 60, "10 minutes": 600, hour: 3600, day: 86400, week: 604800 }[String(cast.frequency).replace(/^once per /i, "").trim().toLowerCase()] ?? null;
     if (tracked && !(Number(frequency.value) > 0)) throw new Error(`${item.name} has no use of ${cast.name} left (${cast.frequency}).`);
-    if (!tracked && last != null && now - Number(last) < 86400) throw new Error(`${item.name}: ${cast.name} was already cast (${cast.frequency}); it can be cast again after a day of game time.`);
+    if (!tracked && period && last != null && now - Number(last) < period) throw new Error(`${item.name}: ${cast.name} was already cast (${cast.frequency}); it can be cast again after ${({ 6: "a round", 60: "a minute", 600: "10 minutes", 3600: "an hour", 86400: "a day", 604800: "a week" })[period]} of game time.`);
+    if (!tracked && !period) try { await ChatMessage.create({ whisper: gmIds(), content: `<p class="pf2e-auto-gm-reminder"><strong>${escapeHTML(item.name)}</strong> (GM): ${escapeHTML(cast.name)} is ${escapeHTML(cast.frequency)} — a period this can't time; track it by hand.</p>` }); } catch (_) {}
     itemCastRunning.add(key);
     try {
         const result = await run();
-        if (tracked) await item.update({ "system.frequency.value": Number(frequency.value) - 1 });
-        else {
+        if (tracked) {
+            await item.update({ "system.frequency.value": Number(frequency.value) - 1 });
+            if (Number(item.system?.frequency?.value) !== Number(frequency.value) - 1) globalThis.ui?.notifications?.warn(`${item.name}: its use couldn't be recorded — take one off by hand.`);
+        } else if (period) {
             itemCastSpent.set(key, now);
             await item.update?.({ [`flags.${MODULE_ID}.itemCastUsed.${index}`]: now })?.catch?.(() => null);
+            if (item.flags?.[MODULE_ID]?.itemCastUsed?.[index] !== now) globalThis.ui?.notifications?.warn(`${item.name}: its use couldn't be recorded on the item.`);
             try { await ChatMessage.create({ whisper: gmIds(), content: `<p class="pf2e-auto-gm-reminder"><strong>${escapeHTML(item.name)}</strong> (GM): ${escapeHTML(cast.name)} was cast — its use (${escapeHTML(cast.frequency)}) is spent.</p>` }); } catch (_) {}
         }
         return result;
@@ -165,7 +176,7 @@ async function castFromItemNow(item, index = 0, { host: hostOverride = null } = 
     const mark = game.messages.size;
     await entry.cast(spell, { rank, consume: false });
     let message = null;
-    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor && (!entry.item || entry.item.id === spell.id || entry.item.uuid === spell.uuid)); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
+    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor && (entry.item && (entry.item.id === spell.id || entry.item.uuid === spell.uuid))); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
     const notes = [];
     if (cast.note) notes.push(`${item.name}: ${unlink(cast.note)}.`);
     if (cast.casterImmune) notes.push(`${item.name}: ${actor.name} is immune to the ${cast.name}'s effect, though allies are not.`);
@@ -310,8 +321,10 @@ function perWeapon(key, work) {
     return run;
 }
 async function releaseStored(actor, weapon, options = {}) {
-    return perWeapon(`${actor.uuid}:${weapon.id}`, () => releaseNow(actor, weapon, options));
+    return onWeapon(actor, weapon, () => releaseNow(actor, weapon, options));
 }
+// (Batch 10: store, expend and release one at a time per weapon across every client — the GM's claim — and in this client.)
+const onWeapon = (actor, weapon, work) => perWeapon(`${actor.uuid}:${weapon.id}`, () => withClaim(actor, `reservoir-${weapon.id}`, work, { once: false }));
 async function releaseNow(actor, weapon, { targets = [], degree = null, dc = null, attack = null, storedId = undefined, storedName = undefined, storedRank = undefined } = {}) {
     const held = stored(actor, weapon);
     if (!held) throw new Error(`${weapon.name} holds no spell.`);
@@ -341,9 +354,15 @@ export async function reservoirCast({ actor, weapon, targets = [], dc = null, at
 export const reservoirHeld = ({ actor, weapon }) => { const held = actor && weapon ? stored(actor, weapon) : null; return held ? { name: held.name, rank: held.rank } : null; };
 
 /** Safe Release: a Spell Reservoir weapon's stored spell expended harmlessly (api.itemCasts.reservoirExpend). → { expended: name } */
-export async function reservoirExpend({ actor, weapon }) {
-    const held = actor && weapon ? stored(actor, weapon) : null;
+export async function reservoirExpend({ actor, weapon, storedId = undefined }) {
+    if (!actor || !weapon) throw new Error("reservoirExpend: the actor and the weapon are needed.");
+    return onWeapon(actor, weapon, () => expendNow(actor, weapon, storedId));
+}
+async function expendNow(actor, weapon, storedId) {
+    const held = stored(actor, weapon);
     if (!held) throw new Error(`${weapon?.name ?? "The weapon"} holds no spell.`);
+    // (A storage card for a spell since replaced: refused, the new spell untouched.)
+    if (storedId !== undefined && (held.storedId ?? null) !== storedId) throw new Error(`${weapon.name} holds a different spell now than this card stored; nothing was expended.`);
     await actor.unsetFlag(MODULE_ID, `spellReservoir.${weapon.id}`);
     await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>Spell Reservoir</strong> (Safe Release): ${escapeHTML(held.name)} is expended harmlessly; ${escapeHTML(weapon.name)} can hold a new spell.</p>` });
     return { expended: held.name };
@@ -355,18 +374,21 @@ export async function runReservoirButton(message, action) {
     const actor = data ? await fromUuid(data.actorUuid).catch(() => null) : null;
     const weapon = actor?.items.get(data?.weaponId ?? "");
     if (!actor || !weapon) throw new Error("The Spell Reservoir weapon is gone.");
-    if (action === "store") {
+    if (action === "store") return onWeapon(actor, weapon, async () => {
+        if (data.storedId) throw new Error("This spell was already stored.");
         if (stored(actor, weapon)) throw new Error(`${weapon.name} already holds a spell.`);
         const attack = (data.spell.source.system?.traits?.value ?? []).includes("attack") || data.spell.source.system?.defense?.passive?.statistic === "ac";
-        await actor.setFlag(MODULE_ID, `spellReservoir.${weapon.id}`, { ...data.spell, attack, storedId: foundry.utils.randomID() });
+        const storedId = foundry.utils.randomID();
+        await actor.setFlag(MODULE_ID, `spellReservoir.${weapon.id}`, { ...data.spell, attack, storedId });
+        await message.update?.({ [`flags.${MODULE_ID}.reservoir.storedId`]: storedId })?.catch?.(() => null);
         const cast = game.messages.get(data.castId);
         if (cast) await loseSpell(cast, `cast into ${weapon.name}'s Spell Reservoir`);
         // (The card now says so, with the rune's Safe Release: "Harmlessly expend the stored spell" — 2026-10-29, the item module's ask.)
         await message.update({ content: `<section class="pf2e-auto-runtime-card"><p><strong>Spell Reservoir</strong>: ${escapeHTML(data.spell.name)} (rank ${data.spell.rank}) is stored in ${escapeHTML(weapon.name)}; a hit with it can release it (Channeled Release).</p><button type="button" data-pf2e-auto-reservoir="expend">Safe Release: empty ${escapeHTML(weapon.name)}</button></section>` }).catch(() => null);
         return { stored: data.spell.name };
-    }
-    // (Safe Release: the stored spell expended harmlessly, the weapon free for another.)
-    if (action === "expend") return reservoirExpend({ actor, weapon });
+    });
+    // (Safe Release: the stored spell expended harmlessly, the weapon free for another — the one this card stored.)
+    if (action === "expend") return reservoirExpend({ actor, weapon, storedId: message.flags?.[MODULE_ID]?.reservoir?.storedId ?? data.storedId ?? null });
     if (action === "release") {
         // (The Strike's own target, still there — never the current selection instead; a card released once.)
         if (message.flags?.[MODULE_ID]?.reservoir?.released) throw new Error("That was already released.");
@@ -473,7 +495,7 @@ export async function castSpellForItem({ actor, token = null, spell, rank = null
     const mark = game.messages.size;
     await entry.cast(made, { rank: castRank, consume: false });
     let message = null;
-    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor && (!entry.item || entry.item.id === made.id || entry.item.uuid === made.uuid)); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
+    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor && (entry.item && (entry.item.id === made.id || entry.item.uuid === made.uuid))); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
     if (message) {
         await message.setFlag(MODULE_ID, "castFromItem", { itemName: holder.name, itemUuid, rank: castRank, dc: numbers.dc, counteract: counteract != null ? Number(counteract) : null,
             targets: tokens.map(entry => entry.document?.uuid ?? entry.uuid).filter(Boolean), ...(attackDegree ? { attackDegree } : {}), ...(actions != null ? { actions: Number(actions) } : {}), ...(growth != null ? { growth: { feet: Number(growth.feet) } } : {}) }).catch(() => null);

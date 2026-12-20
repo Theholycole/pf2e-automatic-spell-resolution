@@ -1,3 +1,4 @@
+import { primaryIsAttack } from "./basic-save-core.js";
 export const BASIC_SAVE_PREPARE_ACTION = "pf2e-auto-prepare-basic-save";
 
 export function claimNativeSpellSaveButton(button) {
@@ -38,7 +39,7 @@ export function saveButtonRole(button, card, user) {
     if (TARGET_SAVE_ACTIONS.has(action)) {
         // (2026-12-20, Astra's Spell review 4: a spell attack's or a Strike's primary roll is the caster's — who rolls it sees it; its Hero
         // Point reroll is PF2e's own on the attack, so none here. A secondary save stays the target's.)
-        const attack = ["spell-attack", "strike"].includes(state.saveStatistic) && button.dataset.saveStage !== "secondary";
+        const attack = primaryIsAttack(state) && button.dataset.saveStage !== "secondary";
         if (attack) return action === "roll-save" && owns(state.sourceActorUuid) ? "caster" : "hidden";
         const target = (state.targets ?? []).find(entry => entry.id === button.dataset.targetId);
         return target && owns(target.actorUuid) ? "target" : "hidden";

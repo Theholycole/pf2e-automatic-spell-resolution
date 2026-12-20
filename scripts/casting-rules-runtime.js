@@ -1,3 +1,5 @@
+import { withClaim } from "./claims.js";
+import { vitalityOf } from "./basic-save-core.js";
 // Casting rules the module carries out (the spell features audit, batch F3, 2026-10-05):
 // - Stupefied: "If you Cast a Spell while stupefied, the spell is disrupted unless you succeed at a flat check (DC 5 + the stupefied value)" — rolled as the
 //   spell is cast; a failure loses the spell.
@@ -314,7 +316,8 @@ export async function runCastingRule(message, button) {
         if (ruleRunning.has(message.id)) throw new Error("This card is already being used.");
         ruleRunning.add(message.id);
         try {
-            const result = await runCastingRuleOnce(message, button, data);
+            // (Batch 10: claimed from the GM — one use across every client, kept over a reload.)
+            const result = await withClaim(message, "rule", () => runCastingRuleOnce(message, button, data), { used: "This card was already used." });
             ruleUsed.add(message.id);
             await message.update({ [`flags.${MODULE_ID}.castingRule.used`]: true }).catch(() => null);
             return result;
@@ -345,6 +348,19 @@ async function runCastingRuleOnce(message, button, data) {
         const targetToken = [...game.user.targets][0];
         const target = targetToken?.actor;
         if (!target) throw new Error("Target the creature to heal.");
+        // (Batch 10: within the heal's range of its caster, on the same floor; a living creature by the shared reading; willing — on the
+        // caster's side, or the GM says so.)
+        const casterToken = cast.token?.object ?? cast.token ?? cast.actor?.getActiveTokens?.(true, true)?.[0] ?? null;
+        const range = Number(String(cast.item?.system?.range?.value ?? "30").match(/\d+/)?.[0] ?? 30);
+        const far = casterToken ? tokenDistance(casterToken, targetToken) : Infinity;
+        if (!(far <= range)) throw new Error(`${target.name} is ${Number.isFinite(far) ? `${far} feet away` : "out of reach (another scene or floor)"}; Communal Healing reaches a creature within ${range} feet of the caster.`);
+        if (!vitalityOf(target).living) throw new Error(`${target.name} isn't a living creature.`);
+        const side = token => token?.document?.disposition ?? token?.disposition;
+        if (side(targetToken) !== side(casterToken) && !game.user.isGM) throw new Error(`${target.name} isn't on the caster's side; the GM decides whether it's willing.`);
+        if (!(cast.getFlag(MODULE_ID, "castTargets") ?? []).length) {
+            const ok = await foundry.applications.api.DialogV2.confirm({ window: { title: "Communal Healing" }, content: `<p>The heal's own target isn't recorded. Is ${escapeHTML(target.name)} a different creature from the one the heal targeted?</p>` }).catch(() => false);
+            if (!ok) throw new Error("Communal Healing: not confirmed.");
+        }
         if (cast.getFlag(MODULE_ID, "spellLost")) throw new Error("The heal was lost; Communal Healing doesn't apply.");
         // ("another" creature: not the heal's own target.)
         const healed = cast.getFlag(MODULE_ID, "castTargets") ?? [];

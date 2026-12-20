@@ -3266,6 +3266,12 @@ export function vitalityOf(actor) {
     return { voidHealing, living: !voidHealing && mode === "living" };
 }
 
+// (2026-12-20, Astra's batch-10 review 3: one reading of whether a card's primary roll is the caster's attack — a spell attack, a Strike, or a
+// save Hone Spell turned into the caster's spell attack — for its label, who presses it, its role and Hero Points.)
+export function primaryIsAttack(state) {
+    return ["spell-attack", "strike"].includes(state?.saveStatistic) || Boolean(state?.shapeHone);
+}
+
 export function dualEnergyMode(dualMode, actor) {
     if (!actorIsCreature(actor)) return "unaffected";
     const { voidHealing, living } = vitalityOf(actor);

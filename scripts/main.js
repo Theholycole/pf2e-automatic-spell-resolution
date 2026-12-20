@@ -1,3 +1,4 @@
+import { registerClaims } from "./claims.js";
 import { minionControlOnEnd } from "./minion-control-runtime.js";
 import { d20LimitsFor } from "./d20-clamp.js";
 import { rulesFromText, cascadeTypeAhead, waywardSustain, textRulesOnCreate, focusRegainOnCard, actionCastOnCard, triplicateOnCast } from "./text-rules.js";
@@ -1501,6 +1502,7 @@ registerStrikeEffects();
 
 Hooks.once("init", () => {
     registerDebugSetting();
+    registerClaims();
     // Ended Ongoing-spell records (their journal entries) are deleted once nothing still needs them, unless the GM keeps them.
     game.settings.register(MODULE_ID, "keepEndedOngoing", {
         name: "Keep ended Ongoing-spell journals",

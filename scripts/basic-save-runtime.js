@@ -24,7 +24,7 @@ import { forcedMove, forcedElevation, moveToFreeSpace } from "./forced-movement.
 import { textSpellDamage } from "./text-spell-damage.js";
 import { catalystOrigins, swapAfflictionConditions } from "./catalyst-runtime.js";
 import { shapeRidersFor, applyShapeRiders, finishShapeRiders, shapeSpellFacts, shapeTypeSwapFor, shapeSplitFor, shapeDualFor, shapeCoverReduceFor, powerRingBonus, shapeMaterialFor, shapeResistanceLowersFor, assignShapeTargets, shapedCastRank, mythicDC, shapeWatchSave, shapeRerollOnesFor, attackDefenseFor } from "./spellshape-runtime.js";
-import { heightenedPlanAt, gmQuestionGates, gateAnswerFor, isPrimaryDeath, isCasterConditionEnd, isCasterConditionOnly, isCasterConditionTimed } from "./basic-save-core.js";
+import { primaryIsAttack, heightenedPlanAt, gmQuestionGates, gateAnswerFor, isPrimaryDeath, isCasterConditionEnd, isCasterConditionOnly, isCasterConditionTimed } from "./basic-save-core.js";
 import { killEffectMatches } from "../src/compiler/kill-effect.js";
 import { casterRowEffectMatches } from "../src/compiler/caster-row-effect.js";
 import { counteracts } from "./affliction-care-core.js";
@@ -2150,8 +2150,8 @@ function renderCard(state) {
                 data-save-stage="primary"
                 title="Shift-click toggles PF2e's save dialog."
                 ${target.applicationStatus !== "pending" || !collecting ? "disabled" : ""}>
-                <i class="fa-solid fa-dice-d20"></i> ${state.saveStatistic === "strike" ? (target.degree ? "Read Strike Again" : "Read Strike Result") : state.saveStatistic === "spell-attack" ? (target.degree ? "Roll Attack Again" : "Roll Spell Attack") : target.degree ? "Roll Save Again" : `Roll ${escapeHTML(state.saveChoice?.length ? `${state.saveChoice.join(" or ")} (better)` : state.saveStatistic)} Save`}
-            </button>${target.supportsHeroPoints && target.degree && collecting && !["spell-attack", "strike"].includes(state.saveStatistic) ? `<button type="button" class="pf2e-auto-save-button"
+                <i class="fa-solid fa-dice-d20"></i> ${state.saveStatistic === "strike" ? (target.degree ? "Read Strike Again" : "Read Strike Result") : state.saveStatistic === "spell-attack" || state.shapeHone ? (target.degree ? "Roll Attack Again" : "Roll Spell Attack") : target.degree ? "Roll Save Again" : `Roll ${escapeHTML(state.saveChoice?.length ? `${state.saveChoice.join(" or ")} (better)` : state.saveStatistic)} Save`}
+            </button>${target.supportsHeroPoints && target.degree && collecting && !primaryIsAttack(state) ? `<button type="button" class="pf2e-auto-save-button"
                 data-save-action="hero-reroll" data-message-id="${escapeHTML(state.messageId)}" data-target-id="${escapeHTML(target.id)}" data-save-stage="primary">
                 <i class="fa-solid fa-circle-h"></i> Hero Point Reroll
             </button>` : ""}${target.secondary ? `<div class="pf2e-auto-secondary-save"><strong>Secondary ${escapeHTML(secondarySaveForTarget(state, target)?.check?.statistic ?? "")} save</strong>
@@ -5966,7 +5966,7 @@ export class BasicSaveRuntime {
                 ?? game.users?.contents?.find(candidate => candidate.id === payload.userId)
                 ?? null;
             // A spell attack is the caster's roll; a save is the target's.
-            const roller = ["spell-attack", "strike"].includes(state.saveStatistic) && stage === "primary" ? await fromUuid(state.sourceActorUuid) : actor;
+            const roller = primaryIsAttack(state) && stage === "primary" ? await fromUuid(state.sourceActorUuid) : actor;
             if (!user || (!user.isGM && !roller?.canUserModify?.(user, "update"))) {
                 throw new Error(`${target.name}: the submitting user cannot roll this ${roller === actor ? "actor's save" : "spell attack"}.`);
             }
@@ -5975,6 +5975,7 @@ export class BasicSaveRuntime {
             // isn't kept on the card.)
             let paid = false;
             if (payload.heroPoint) {
+                if (stage === "primary" && primaryIsAttack(state)) throw new Error(`${target.name}: the caster's attack is rerolled with PF2e's own Hero Point reroll, not here.`);
                 if (saveRecord.heroRerolled) throw new Error(`${target.name}: this save was already rerolled with a Hero Point.`);
                 if (Number(payload.rerolledRevision) !== Number(saveRecord.rollRevision ?? 0)) throw new Error(`${target.name}: the save changed before the Hero Point reroll; no point was spent.`);
                 await heroPointQueue(actor.uuid, async () => {
@@ -6021,6 +6022,12 @@ export class BasicSaveRuntime {
                 status: result.status
             });
             await this.#updateCard(card, state);
+            // (Batch 10: the card read back — the result is kept only if this submission is what the card now holds.)
+            if (paid) {
+                const kept = stateFromCard(card)?.targets?.find(candidate => candidate.id === target.id);
+                const keptRecord = stage === "secondary" ? kept?.secondary : kept;
+                if (keptRecord?.lastSubmissionId !== payload.submissionId) throw new Error(`${target.name}: the reroll couldn't be recorded on the card; the Hero Point was given back.`);
+            }
             } catch (error) {
                 // (The result not kept: the point back, once.)
                 if (paid) await heroPointQueue(actor.uuid, async () => actor.updateResource("hero-points", Number(actor.getResource?.("hero-points")?.value ?? 0) + 1)).catch(() => null);
