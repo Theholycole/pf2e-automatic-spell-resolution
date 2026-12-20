@@ -196,7 +196,9 @@ function snapshotTargets(targets, constraints, degreeAdjustment = null, dualMode
             actorUuid: actor.uuid,
             tokenUuid: token?.uuid ?? null,
             // (2026-12-20, Astra's Spell review 1: a GM-hidden token is unnamed on the cards everyone sees; the GMs get its name apart.)
-            name: actor.name,
+            // (2026-12-20 live check: the token's name — what players see on the canvas —, not its actor's: an unlinked "Hooded Figure"
+            // would otherwise show its creature's own name on the public card.)
+            name: token?.name || actor.name,
             ...(token?.hidden ? { hidden: true } : {}),
             level: Number(actor.level ?? actor.system?.details?.level?.value ?? 0),
             // (Its traits, for a row's note on a creature with a trait: Silver Spear's tether on a fiend.)

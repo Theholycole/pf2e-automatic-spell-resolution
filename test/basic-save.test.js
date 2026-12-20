@@ -597,6 +597,11 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     await runtime.rollDamage(started.card);
     assert.equal((await runtime.rollDamage(started.card)).status, "already-rolled");
     assert.equal(damagePreparations, 1);
+    // (2026-12-20 live check: a token target's row carries the token's name — what players see —, not its actor's.)
+    const disguised = { documentName: "Token", uuid: "Scene.scene.Token.hooded", name: "Hooded Figure", hidden: false, actor: target };
+    documents.set(disguised.uuid, disguised);
+    const named = await new BasicSaveRuntime().start(spell, { plan: automaticPlan(), sourceActor: caster, targets: [disguised], castRank: 3, skipConfirmation: true });
+    assert.deepEqual(named.card.getFlag(MODULE_ID, "basicSaveState").targets.map(row => row.name), ["Hooded Figure"]);
     let lastSaveOptions = null;
     target.saves.reflex.roll = async options => {
         saveRolls += 1;
