@@ -1,3 +1,4 @@
+import { dualEnergyMode } from './basic-save-core.js';
 import { assertSpellNotLost, dropMissedTargets } from './casting-rules-runtime.js';
 import { MODULE_ID } from './effect-runtime.js';
 import { clone, randomID, escapeHTML as esc, activeUsers, actorOf } from './runtime-utils.js';
@@ -143,7 +144,7 @@ export class ImmediateRuntime {
             const fresh=[];
             for(const uuid of data.targetUuids??[]){const token=await fromUuid(uuid),actor=token?.actor;if(!actor?.isOfType('creature'))throw Error('Select creature tokens.');
                 if(fresh.some(t=>t.actorUuid===actor.uuid))continue;
-                const mode=s.kind==='heal'?(actor.traits.has('undead')?'damage':actor.traits.has('construct')||actor.system.attributes.negativeHealing?'unaffected':'healing'):'damage';
+                const mode=s.kind==='heal'?dualEnergyMode({energy:'vitality'},actor):'damage';
                 fresh.push({id:randomID(),revision:0,name:actor.name,actorUuid:actor.uuid,tokenUuid:token.uuid,mode,excluded:mode==='unaffected',attack:null,save:null,applicationStatus:'pending'});
             }
             if(s.kind==='disintegrate'){if(fresh.length!==1)throw Error('Select exactly one replacement creature.');s.targets=fresh;}
@@ -168,7 +169,7 @@ export class ImmediateRuntime {
             const {actor,token}=await this.documents(snapshot);
             if(!actor.isOfType('creature'))throw Error('This creature branch needs a creature target; use explicit object selection for objects.');
             const undead=actor.traits.has('undead');
-            const mode=kind==='heal'?(undead?'damage':actor.traits.has('construct')||actor.system.attributes.negativeHealing?'unaffected':'healing'):'damage';
+            const mode=kind==='heal'?dualEnergyMode({energy:'vitality'},actor):'damage';
             targets.push({...snapshot,tokenUuid:token.uuid,id:randomID(),revision:0,mode,excluded:mode==='unaffected',attack:null,save:null,applicationStatus:'pending'});
         }
         // (An item's hit standing in for the attack roll — Disintegration Bolt through castFromItem's attackDegree: the save is next.)
@@ -249,7 +250,7 @@ export class ImmediateRuntime {
         for(const t of s.targets.filter(t=>!t.excluded))if(!documents.get(t.id))throw Error(`${t.name}: the object is missing.`);
         if(s.kind==='heal')for(const t of s.targets.filter(t=>!t.excluded)){
             const actor=documents.get(t.id).actor;
-            const mode=actor.traits.has('undead')?'damage':actor.traits.has('construct')||actor.system.attributes.negativeHealing?'unaffected':'healing';
+            const mode=dualEnergyMode({energy:'vitality'},actor);
             if(mode!==t.mode&&!t.eligibilityOverride)throw Error(`${t.name}: healing eligibility changed. Review this target before applying.`);
         }
         const rolls=new Map();

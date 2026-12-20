@@ -136,7 +136,8 @@ export function validateActorTarget(constraints, actor) {
             return { eligible: false, reason: "the spell targets a creature other than the caster" };
         }
         // "1 living or undead creature": not a construct (or an object).
-        if (predicate.kind === "living-or-undead" && (!actorIsCreature(actor) || (traits.has("construct") && !traits.has("undead")))) {
+        // (vitalityOf: a living automaton counts; an ordinary construct doesn't.)
+        if (predicate.kind === "living-or-undead" && (!actorIsCreature(actor) || !(vitalityOf(actor).living || vitalityOf(actor).voidHealing))) {
             return { eligible: false, reason: "requires a living or undead creature" };
         }
         // "1 creature taking bleed damage": PF2e's persistent damage condition of that type.
@@ -145,7 +146,7 @@ export function validateActorTarget(constraints, actor) {
             return { eligible: false, reason: `requires persistent ${predicate.damageType} damage` };
         }
         if (predicate.kind === "living-creature"
-            && (!actorIsCreature(actor) || traits.has("undead") || traits.has("construct"))) {
+            && (!actorIsCreature(actor) || traits.has("undead") || !(typeof actor?.modeOfBeing === "string" ? actor.modeOfBeing === "living" : !traits.has("construct")))) {
             return { eligible: false, reason: "requires a living creature" };
         }
         // "a creature that isn't immune to spirit damage": PF2e's immunities.
@@ -3256,11 +3257,18 @@ export function healingTargets(state) {
  * Heal-or-harm mode for a creature: void energy heals undead (and void-healing creatures) and harms the
  * living; vitality energy the reverse. Anything else (a construct, an object) is unaffected.
  */
+// (2026-12-20, Astra's Spell review 6: one reading for every vitality/void path.) PF2e's own mode of being when it has one (a living PC with
+// the construct trait — an automaton — is living; an ordinary construct isn't), else the traits; void healing from hp.negativeHealing.
+export function vitalityOf(actor) {
+    const traits = actorTraits(actor);
+    const mode = typeof actor?.modeOfBeing === "string" ? actor.modeOfBeing : traits.has("undead") ? "undead" : traits.has("construct") ? "construct" : "living";
+    const voidHealing = mode === "undead" || actor?.system?.attributes?.hp?.negativeHealing === true || actor?.hitPoints?.negativeHealing === true;
+    return { voidHealing, living: !voidHealing && mode === "living" };
+}
+
 export function dualEnergyMode(dualMode, actor) {
     if (!actorIsCreature(actor)) return "unaffected";
-    const traits = actorTraits(actor);
-    const voidHealing = traits.has("undead") || actor?.system?.attributes?.hp?.negativeHealing === true || actor?.hitPoints?.negativeHealing === true;
-    const living = !voidHealing && !traits.has("construct");
+    const { voidHealing, living } = vitalityOf(actor);
     if (dualMode?.energy === "void") return voidHealing ? "healing" : living ? "damage" : "unaffected";
     if (dualMode?.energy === "vitality") return living ? "healing" : voidHealing ? "damage" : "unaffected";
     return "damage";

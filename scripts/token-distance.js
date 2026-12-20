@@ -22,8 +22,29 @@ export function tokenDocumentDistance(a, b, { gridSize, gridDistance }) {
     return footprintSquares(a, b, gridSize) * gridDistance;
 }
 
-/** Foundry wrapper: distance in feet between two tokens or token documents. */
+// (2026-12-20, Astra's Spell review 5: two tokens on different scenes or levels are never near — Infinity —, and height counts: the
+// vertical gap between their spaces (a creature as tall as it's wide) joins the flat squares the way PF2e counts a third dimension.)
+const levelOf = (doc) => doc?.level?.id ?? doc?.level ?? doc?._source?.level ?? null;
+export function verticalSquares(a, b, gridDistance) {
+    const height = (doc) => Math.max(1, Math.round(Number(doc?.width) || 1)) * gridDistance;
+    const low = (Number(a?.elevation) || 0) <= (Number(b?.elevation) || 0) ? a : b;
+    const high = low === a ? b : a;
+    const gap = Math.max(0, (Number(high?.elevation) || 0) - ((Number(low?.elevation) || 0) + height(low)));
+    return gap > 0 ? Math.ceil(gap / gridDistance - 1e-9) : 0;
+}
+export function tokenDocumentDistance3d(a, b, { gridSize, gridDistance }) {
+    if (a?.parent && b?.parent && a.parent.id !== b.parent.id) return Infinity;
+    if (levelOf(a) && levelOf(b) && levelOf(a) !== levelOf(b)) return Infinity;
+    const flat = footprintSquares(a, b, gridSize);
+    const up = verticalSquares(a, b, gridDistance);
+    return (Math.max(flat, up) + Math.floor(Math.min(flat, up) / 2)) * gridDistance;
+}
+
+/** Foundry wrapper: distance in feet between two tokens or token documents, on their own scene's grid. */
 export function tokenDistance(a, b) {
     const docA = a?.document ?? a, docB = b?.document ?? b;
-    return tokenDocumentDistance(docA, docB, { gridSize: canvas.grid.size, gridDistance: canvas.dimensions.distance });
+    const scene = docA?.parent ?? docB?.parent ?? canvas.scene;
+    const gridSize = Number(scene?.grid?.size) || canvas.grid.size;
+    const gridDistance = Number(scene?.grid?.distance) || canvas.dimensions.distance;
+    return tokenDocumentDistance3d(docA, docB, { gridSize, gridDistance });
 }

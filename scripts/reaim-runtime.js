@@ -51,8 +51,13 @@ export async function reaimCast({ reflect, userToken, targets = [], item = {} } 
         const remaining = remainingRange(source, casterToken && canvas?.ready ? tokenDistance(casterToken, user) : 0);
         at = chosen.filter(token => !Number.isFinite(remaining) || !canvas?.ready || tokenDistance(user, token) <= remaining);
         beyond = chosen.filter(token => !at.includes(token));
+        // (2026-12-20, Astra's Spell review 10: none in what's left of its range — not spent; said, with that range, to target again.)
+        if (!at.length) throw new Error(`${name}: ${beyond.map(token => token.name).join(", ")} ${beyond.length === 1 ? "is" : "are"} out of range — what's left of its range is ${Number.isFinite(remaining) ? `${remaining} feet` : "unknown"} from ${user.name}. Target creatures within it and try again.`);
     }
     await message.setFlag(MODULE_ID, "reaimed", { by: name, to: reflect.to });
-    const cast = at.length ? await castSpellForItem({ actor: caster, token: casterToken, spell: source, rank, dc, targets: at, item: { name: `${spell.name} (${reflect.to === "creator" ? "turned back" : "reflected"} by ${name})`, uuid: `reaim.${message.id}`, img: spell.img } }) : null;
+    let cast = null;
+    // (Its cast failing: the cast can be turned again.)
+    try { cast = at.length ? await castSpellForItem({ actor: caster, token: casterToken, spell: source, rank, dc, targets: at, item: { name: `${spell.name} (${reflect.to === "creator" ? "turned back" : "reflected"} by ${name})`, uuid: `reaim.${message.id}`, img: spell.img } }) : null; }
+    catch (error) { if (reflect.to !== "creator") await message.unsetFlag?.(MODULE_ID, "reaimed").catch(() => null); throw error; }
     return { from: message.id, spell: spell.name, card: cast?.message?.id ?? null, at: at.map(token => token.name), beyond: beyond.map(token => token.name) };
 }

@@ -2057,6 +2057,16 @@ function healBackHTML(state) {
         <button type="button" class="pf2e-auto-save-button" data-save-action="heal-back" data-message-id="${escapeHTML(state.messageId)}">Heal the targeted creature</button></div>`;
 }
 
+// (2026-12-20, Astra's Spell review 10: a follow-up — a pop, chained saves, an area's follow-up, a wave — marked used before it starts, and
+// opened again when its start fails or is called off, so it isn't spent on nothing.)
+async function reopenOnFailure(start, reopen) {
+    let result;
+    try { result = await start(); }
+    catch (error) { await Promise.resolve(reopen()).catch(() => null); throw error; }
+    if (result?.status === "cancelled") await Promise.resolve(reopen()).catch(() => null);
+    return result;
+}
+
 // (2026-12-20, Astra's Spell review 2: a cast lost after its card was made — countered, disrupted — is checked again at the GM's final
 // decision and before each target's results; its card then only says so, with what had already been applied.)
 const lostOf = (state) => (state?.sourceMessageId ? game.messages?.get?.(state.sourceMessageId)?.getFlag?.(MODULE_ID, "spellLost") ?? null : null);
@@ -2852,8 +2862,10 @@ export class BasicSaveRuntime {
         const tokens = targets.map(token => token?.document ?? token).filter(token => token?.actor);
         if (!tokens.some(token => token.uuid === data.targetTokenUuid)) throw new Error(`Target the creature with the ${data.noun}s too (it takes the damage as well).`);
         const left = data.left - 1;
+        const content = message.content;
         await message.update({ [`flags.${MODULE_ID}.popSave.left`]: left, content: message.content.replace(/has \d+ [a-z]+s?\./, `has ${left} ${data.noun}${left === 1 ? "" : "s"}.`) });
-        return this.start(spell, { plan: data.plan, sourceActor: caster, targets: tokens.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true });
+        return reopenOnFailure(() => this.start(spell, { plan: data.plan, sourceActor: caster, targets: tokens.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true }),
+            () => message.update({ [`flags.${MODULE_ID}.popSave.left`]: data.left, content }));
     }
 
     /** Pack Breaker: the affected creature's former allies the GM targets save against the same spell (their own immunity keeps it from repeating). */
@@ -2867,8 +2879,8 @@ export class BasicSaveRuntime {
         const tokens = targets.map(token => token?.document ?? token).filter(token => token?.actor);
         if (!tokens.length) throw new Error(`Target ${data.fromName}'s former allies first.`);
         if (!data.repeatable) await message.setFlag(MODULE_ID, "chainSave", { ...data, used: true });
-        return this.start(spell, { plan: data.plan, sourceActor: caster, targets: tokens.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true,
-            ...(data.parentCastId ? { parentCastId: data.parentCastId } : {}) });
+        return reopenOnFailure(() => this.start(spell, { plan: data.plan, sourceActor: caster, targets: tokens.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true,
+            ...(data.parentCastId ? { parentCastId: data.parentCastId } : {}) }), () => (data.repeatable ? null : message.setFlag(MODULE_ID, "chainSave", { ...data, used: false })));
     }
 
     /** Grisly Growths' second save: every creature within the distance of the target (the target too), with its own table and immunity. */
@@ -2885,8 +2897,8 @@ export class BasicSaveRuntime {
         const outerOnly = data.outer ? inside.filter(token => tokenDistance(token, centre) > data.radius) : [];
         if (data.needsInner && inside.length === outerOnly.length) { await message.setFlag(MODULE_ID, "areaFollowUp", { ...data, used: true }); return { status: "none-within" }; }
         await message.setFlag(MODULE_ID, "areaFollowUp", { ...data, used: true });
-        return this.start(spell, { plan: data.plan, sourceActor: caster, targets: inside.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true,
-            ...(outerOnly.length ? { halfTargetUuids: outerOnly.map(token => token.uuid), halfNote: `further than ${data.radius} feet: half` } : {}) });
+        return reopenOnFailure(() => this.start(spell, { plan: data.plan, sourceActor: caster, targets: inside.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true,
+            ...(outerOnly.length ? { halfTargetUuids: outerOnly.map(token => token.uuid), halfNote: `further than ${data.radius} feet: half` } : {}) }), () => message.setFlag(MODULE_ID, "areaFollowUp", { ...data, used: false }));
     }
 
     /** The wave's second move (Sea Surge): the GM places its path; the creatures in it (of the size) get the same save. */
@@ -2907,7 +2919,8 @@ export class BasicSaveRuntime {
         await message.setFlag(MODULE_ID, "waveRepeat", { ...data, used: true });
         if (!region) setTimeout(() => placed.delete().catch(() => null), 6000);
         if (!inside.length) return { status: "empty" };
-        return this.start(spell, { plan: data.plan, sourceActor: caster, targets: inside.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true, waveLeg: true });
+        return reopenOnFailure(() => this.start(spell, { plan: data.plan, sourceActor: caster, targets: inside.map(token => token.object ?? token), castRank: data.castRank, dc: data.dc, skipConfirmation: true, waveLeg: true }),
+            () => message.setFlag(MODULE_ID, "waveRepeat", { ...data, used: false }));
     }
 
     /**
