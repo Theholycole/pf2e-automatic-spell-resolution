@@ -195,7 +195,9 @@ function snapshotTargets(targets, constraints, degreeAdjustment = null, dualMode
             id: randomID(),
             actorUuid: actor.uuid,
             tokenUuid: token?.uuid ?? null,
-            name: actor.name,
+            // (2026-12-20, Astra's Spell review 1: a GM-hidden token is unnamed on the cards everyone sees; the GMs get its name apart.)
+            name: token?.hidden ? "An unseen creature" : actor.name,
+            ...(token?.hidden ? { hidden: true } : {}),
             level: Number(actor.level ?? actor.system?.details?.level?.value ?? 0),
             // (Its traits, for a row's note on a creature with a trait: Silver Spear's tether on a fiend.)
             traits: [...(actor.traits ?? actor.system?.traits?.value ?? [])].filter(trait => typeof trait === "string"),
@@ -2755,6 +2757,12 @@ export class BasicSaveRuntime {
             flags: { [MODULE_ID]: { kind: "save-resolution", basicSaveState: state } }
         });
         state.messageId = card.id;
+        const unseen = state.targets.filter(target => target.hidden);
+        if (unseen.length) try {
+            const names = await Promise.all(unseen.map(async target => (await fromUuid(target.actorUuid).catch(() => null))?.name ?? "?"));
+            await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), whisper: game.users.filter(user => user.isGM).map(user => user.id),
+                content: `<p><strong>${escapeHTML(plan.source.name)}</strong>: the unseen creatures on its card are ${names.map(escapeHTML).join(", ")} (GMs only).</p>` });
+        } catch (_) {}
         try { await this.#updateCard(card, state); }
         catch (error) {
             await card.delete().catch(() => {});
@@ -4029,7 +4037,7 @@ export class BasicSaveRuntime {
         if (!roll) return null;
         const degree = normalizeSaveDegree(roll.options?.degreeOfSuccess ?? roll.degreeOfSuccess);
         if (!degree) throw new Error(`${target.name}'s save returned no recognized degree of success.`);
-        if (heroPoint) await actor.updateResource("hero-points", Number(heroPoints.value) - 1);
+        // (2026-12-20, Astra's Spell review 3: the point is spent by the coordinator, with the result, only when it's accepted — once a check.)
         const natural = roll.dice?.flatMap(die => die.results ?? [])
             .find(result => result.active !== false && result.discarded !== true)?.result ?? null;
         const submission = {
@@ -4045,7 +4053,8 @@ export class BasicSaveRuntime {
             total: roll.total,
             natural,
             modifier: roll.options?.totalModifier,
-            reroll: heroPoint || saveRecord.degree != null
+            reroll: heroPoint || saveRecord.degree != null,
+            ...(heroPoint ? { heroPoint: true, rerolledRevision: Number(saveRecord.rollRevision ?? 0) } : {})
         };
         if (isCardCoordinator(card)) await this.#acceptInlineSave(submission);
         else game.socket.emit(`module.${MODULE_ID}`, submission);
@@ -5913,6 +5922,15 @@ export class BasicSaveRuntime {
             if (!user || (!user.isGM && !roller?.canUserModify?.(user, "update"))) {
                 throw new Error(`${target.name}: the submitting user cannot roll this ${roller === actor ? "actor's save" : "spell attack"}.`);
             }
+            // A Hero Point reroll: of the check still on the card, once, and paid here before it counts (a refused payment: not recorded).
+            if (payload.heroPoint) {
+                if (saveRecord.heroRerolled) throw new Error(`${target.name}: this save was already rerolled with a Hero Point.`);
+                if (Number(payload.rerolledRevision) !== Number(saveRecord.rollRevision ?? 0)) throw new Error(`${target.name}: the save changed before the Hero Point reroll; no point was spent.`);
+                const points = Number(actor.getResource?.("hero-points")?.value ?? 0);
+                if (points < 1 || typeof actor.updateResource !== "function") throw new Error(`${target.name} has no Hero Point available.`);
+                await actor.updateResource("hero-points", points - 1);
+                if (Number(actor.getResource?.("hero-points")?.value ?? points) !== points - 1) throw new Error(`${target.name}: the Hero Point couldn't be spent; the reroll doesn't count.`);
+            }
             const recorder = stage === "secondary" ? recordSecondarySave : recordProvisionalSave;
             const result = recorder(state, target.id, {
                 degree: payload.degree,
@@ -5924,6 +5942,7 @@ export class BasicSaveRuntime {
                 modifier: payload.modifier,
                 submissionId: payload.submissionId
             });
+            if (payload.heroPoint) (stage === "secondary" ? target.secondary : target).heroRerolled = true;
             if (stage === "primary") synchronizeSecondary(state, target);
             // A spell attack records which attack it was; with a shared penalty every target uses the first one chosen.
             if (state.saveStatistic === "spell-attack" && stage === "primary" && [1, 2, 3].includes(payload.attackNumber)) {

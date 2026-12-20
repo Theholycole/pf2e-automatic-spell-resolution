@@ -24,8 +24,11 @@ async function hurt(actor, found, why) {
     const formula = String(data.formula).replace(/@item\.(?:rank|level)\b/g, String(Number(data.castRank)));
     const roll = await new DamageRoll(`(${formula})[persistent,${data.type}]`).evaluate();
     const spell = data.spellUuid ? await fromUuid(data.spellUuid) : null;
-    try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: found.caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: ${escapeHTML(actor.name)} ${escapeHTML(why)}` }); } catch (_) {}
     const token = actor.getActiveTokens?.()?.[0]?.document;
+    // (2026-12-20, Astra's Spell review 1: a GM-hidden creature is unnamed, and the roll is the GMs' only.)
+    const hidden = Boolean(token?.hidden);
+    try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: found.caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: ${escapeHTML(hidden ? "an unseen creature" : actor.name)} ${escapeHTML(why)}`,
+        ...(hidden ? { whisper: game.users.filter(user => user.isGM).map(user => user.id) } : {}) }); } catch (_) {}
     return applyDamageWithReceipt(actor, { damage: roll, token: token ?? undefined, item: spell ?? undefined, rollOptions: new Set(), skipIWR: false }, foundry.utils.randomID());
 }
 
