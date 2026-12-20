@@ -5,7 +5,7 @@ import {loadNativeEffectTemplate, prepareNativeOutcomeEffectSource, prepareNativ
 import {generatedSpeedLabel, inspectGeneratedSpeedProof, prepareGeneratedSpeedEffectSource} from './generated-outcome-modifier.js';
 import {composeInlinePersistentDamageRoll, selectComponentDamageRoll} from './component-damage.js';
 import { applyDamageKeepingHidden, applyDamageWithReceipt, confirmedDamageSummary, tokenHidden } from "./native-damage-receipt.js";
-import { requireToken, soleToken, tokenBelongs, tokenDocument, verifiedToken } from "./token-identity.js";
+import { soleToken, tokenBelongs, tokenDocument, verifiedToken } from "./token-identity.js";
 import { prepareConditionGrantSource, prepareNoteEffectSource, prepareSpellNoteEffectSource } from "./note-effects.js";
 import { revealInformation } from "./reveal-runtime.js";
 import { grantMinionControl } from "./minion-control-runtime.js";
@@ -5452,12 +5452,24 @@ export class BasicSaveRuntime {
                 const caster = await fromUuid(state.sourceActorUuid);
                 const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
                 if (!caster || !DamageRoll) throw new Error(`${state.spellName}: the caster or PF2e's damage roll is unavailable for the caster's own damage.`);
+                // (Astra's review of dc67da9: the casting token resolved first — the recorded one is final, never a twin; the roll speaks as that
+                // token, GM-only when it's hidden; no token known for sure: the share rolled for the GMs to apply by hand, once; damageApplied
+                // only once the token is known, just before PF2e writes.)
+                const casterToken = await castTokenOf(state, caster);
                 const roll = await new DamageRoll(`${state.damage.casterDamage.formula}[${state.damage.casterDamage.type}]`).evaluate();
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(state.spellName)}</strong>: the caster's own damage`,
-                    flags: { [MODULE_ID]: { kind: "caster-damage", castId: state.castId } } }); } catch (_) {}
-                damageApplied = true;
-                const receipt = await applyDamageWithReceipt(caster, { damage: roll, token: requireToken(caster, soleToken(caster)), skipIWR: false, rollOptions: new Set() }, randomID());
-                state.casterDamageResult = { formula: roll.formula, total: roll.total, damage: receipt.damage };
+                const secret = !casterToken || casterToken.hidden === true;
+                const speaker = casterToken ? ChatMessage.getSpeaker({ actor: caster, token: casterToken }) : { alias: state.spellName };
+                const flavor = casterToken
+                    ? `<strong>${escapeHTML(state.spellName)}</strong>: the caster's own damage (${escapeHTML(casterToken.name)})`
+                    : `<strong>${escapeHTML(state.spellName)}</strong>: the caster's own damage — ${escapeHTML(caster.name)}'s casting token couldn't be identified for sure; apply ${roll.total} by hand.`;
+                try { await roll.toMessage({ speaker, flavor, flags: { [MODULE_ID]: { kind: "caster-damage", castId: state.castId, ...(casterToken ? {} : { manual: true }) } } },
+                    secret ? { messageMode: "gm" } : {}); } catch (_) {}
+                if (!casterToken) state.casterDamageResult = { formula: roll.formula, total: roll.total, damage: null, manual: true };
+                else {
+                    damageApplied = true;
+                    const receipt = await applyDamageWithReceipt(caster, { damage: roll, token: casterToken, skipIWR: false, rollOptions: new Set() }, randomID());
+                    state.casterDamageResult = { formula: roll.formula, total: roll.total, damage: receipt.damage };
+                }
                 await this.#updateCard(card, state);
             }
             if (state.casterBenefit) {

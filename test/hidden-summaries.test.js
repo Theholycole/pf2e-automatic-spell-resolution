@@ -9,6 +9,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { applyAreaFall, applyBacklash, carryOutForcedMovement, castTokenOf, targetHiddenNow } from "../scripts/basic-save-runtime.js";
 import { channelSmiteOnStrike } from "../scripts/plus-exploit-runtime.js";
 import { dealThroughToken, soleToken, verifiedToken } from "../scripts/token-identity.js";
+import { applyDamageWithReceipt } from "../scripts/native-damage-receipt.js";
 
 const GMS = ["gm", "gm2"];
 function world(t) {
@@ -282,3 +283,42 @@ test("verifiedToken / soleToken / dealThroughToken: a known token is authoritati
     assert.deepEqual([healed.applied, applied.length], [false, 0]);
     assert.match(gmText(messages), /<strong>Heal<\/strong>: A's token couldn't be identified for sure.*Apply 5 healing by hand/);
 });
+
+// Astra's review of dc67da9: Mutilate's caster damage ("1d4 slashing damage to you") runs inside the card's apply method; the block is run on
+// its own here, as in Astra's repro, with the names it uses in scope.
+const casterDamageBlock = readFileSync(new URL("../scripts/basic-save-runtime.js", import.meta.url), "utf8")
+    .split("if (state.damage?.casterDamage && !state.casterDamageResult) {")[1].split("await this.#updateCard(card, state);")[0];
+async function runCasterDamage(state) {
+    const escapeHTML = String, MODULE_ID = "pf2e-automatic-resolution", randomID = () => "marker";
+    let damageApplied = false;
+    void [escapeHTML, MODULE_ID, randomID, castTokenOf, applyDamageWithReceipt];
+    await eval(`(async () => {${casterDamageBlock}})()`);
+    return damageApplied;
+}
+for (const mode of ["visible", "hidden", "twin", "deleted"]) {
+    test(`Mutilate caster damage: ${mode} caster`, async t => {
+        const { messages, applied, creature } = world(t);
+        const { actor, token } = creature("True Caster", mode === "visible" ? "Hooded Caster" : "Hidden Caster", mode !== "visible");
+        const twin = { ...token, name: "Visible Twin", uuid: "Scene.s.Token.twin", hidden: false };
+        actor.getActiveTokens = () => mode === "twin" ? [twin, token] : mode === "deleted" ? [twin] : [token];
+        if (mode === "deleted") { const find = globalThis.fromUuid; globalThis.fromUuid = async uuid => uuid === token.uuid ? null : find(uuid); }
+        const state = { spellName: "Mutilate", sourceActorUuid: actor.uuid, sourceTokenUuid: token.uuid, damage: { casterDamage: { formula: "3", type: "slashing" } } };
+        const damageApplied = await runCasterDamage(state);
+        if (mode === "visible") {
+            assert.deepEqual([damageApplied, applied], [true, ["True Caster"]]);
+            assert.match(publicText(messages), /Hooded Caster[\s\S]*caster's own damage \(Hooded Caster\)[\s\S]*Hooded Caster takes 3/);
+            assert.doesNotMatch(publicText(messages), /True Caster/);
+            return;
+        }
+        assert.equal(publicText(messages), "", mode);
+        if (mode === "deleted") {
+            assert.deepEqual([damageApplied, applied, state.casterDamageResult.manual], [false, [], true]);
+            assert.match(gmText(messages), /couldn't be identified for sure; apply 3 by hand/);
+            assert.equal(messages.filter(message => /by hand/.test(message.text)).length, 1);
+        } else {
+            assert.deepEqual([damageApplied, applied], [true, ["True Caster"]]);
+            assert.match(gmText(messages), /Hidden Caster takes 3/);
+            assert.doesNotMatch(gmText(messages), /Visible Twin/);
+        }
+    });
+}
