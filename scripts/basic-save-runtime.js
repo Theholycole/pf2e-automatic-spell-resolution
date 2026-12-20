@@ -5,6 +5,7 @@ import {loadNativeEffectTemplate, prepareNativeOutcomeEffectSource, prepareNativ
 import {generatedSpeedLabel, inspectGeneratedSpeedProof, prepareGeneratedSpeedEffectSource} from './generated-outcome-modifier.js';
 import {composeInlinePersistentDamageRoll, selectComponentDamageRoll} from './component-damage.js';
 import { applyDamageKeepingHidden, applyDamageWithReceipt, confirmedDamageSummary, tokenHidden } from "./native-damage-receipt.js";
+import { requireToken, soleToken, tokenBelongs, tokenDocument, verifiedToken } from "./token-identity.js";
 import { prepareConditionGrantSource, prepareNoteEffectSource, prepareSpellNoteEffectSource } from "./note-effects.js";
 import { revealInformation } from "./reveal-runtime.js";
 import { grantMinionControl } from "./minion-control-runtime.js";
@@ -1247,19 +1248,11 @@ const targetRollMode = target => targetHiddenNow(target) ? { messageMode: "gm" }
  */
 export async function castTokenOf(state, caster) {
     if (!caster) return null;
-    const docOf = token => token?.document ?? token ?? null;
-    const belongs = token => {
-        const doc = docOf(token), owner = doc?.actor;
-        return !!doc && (owner === caster || (!!owner?.uuid && owner.uuid === caster.uuid) || (doc.actorLink === true && !!caster.id && doc.actorId === caster.id));
-    };
-    const known = [
-        async () => state?.sourceTokenUuid ? await fromUuid(state.sourceTokenUuid).catch(() => null) : null,
-        async () => state?.sourceMessageId ? game.messages?.get?.(state.sourceMessageId)?.token ?? null : null,
-        async () => caster.token ?? null
-    ];
-    for (const read of known) { const doc = docOf(await read()); if (doc && belongs(doc)) return doc; }
-    const active = (caster.getActiveTokens?.(true, true) ?? []).map(docOf).filter(belongs);
-    return active.length === 1 ? active[0] : null;
+    // (Astra's batch on 48cff4b: a recorded identity is authoritative — the recorded token gone, replaced or another actor's: none, never a twin.)
+    if (state?.sourceTokenUuid) return verifiedToken(caster, { tokenUuid: state.sourceTokenUuid });
+    const message = state?.sourceMessageId ? game.messages?.get?.(state.sourceMessageId) ?? null : null;
+    if (message && (message.token || message.speaker?.token)) { const doc = tokenDocument(message.token); return doc && tokenBelongs(doc, caster) ? doc : null; }
+    return soleToken(caster);
 }
 
 async function postSplitSummary(state, caster, entries, render, casterToken) {
@@ -5463,7 +5456,7 @@ export class BasicSaveRuntime {
                 try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(state.spellName)}</strong>: the caster's own damage`,
                     flags: { [MODULE_ID]: { kind: "caster-damage", castId: state.castId } } }); } catch (_) {}
                 damageApplied = true;
-                const receipt = await applyDamageWithReceipt(caster, { damage: roll, token: caster.getActiveTokens?.(false, true)?.[0] ?? undefined, skipIWR: false, rollOptions: new Set() }, randomID());
+                const receipt = await applyDamageWithReceipt(caster, { damage: roll, token: requireToken(caster, soleToken(caster)), skipIWR: false, rollOptions: new Set() }, randomID());
                 state.casterDamageResult = { formula: roll.formula, total: roll.total, damage: receipt.damage };
                 await this.#updateCard(card, state);
             }

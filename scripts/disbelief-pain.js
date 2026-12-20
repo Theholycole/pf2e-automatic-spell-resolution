@@ -3,6 +3,7 @@
 // their names); after each attempt the module rolls (whatever its result), the creature takes that damage; damage that brings it to 0 knocks it out.
 import { MODULE_ID } from "./runtime-utils.js";
 import { applyDamageWithReceipt } from "./native-damage-receipt.js";
+import { requireToken, soleToken } from "./token-identity.js";
 
 const PAIN = /Whenever a creature attempts to disbelieve one of your illusion spells, it takes nonlethal ([a-z]+) damage equal to (twice|three times)? ?the spell's rank regardless of the outcome\./;
 const plain = html => String(html ?? "").replace(/<[^>]+>/g, " ").replace(/@UUID\[[^\]]+\]\{([^}]+)\}/g, "$1").replace(/\s+/g, " ").trim();
@@ -29,7 +30,7 @@ export async function disbeliefPain({ casterUuid, itemUuid = null, rank, target,
     const DamageRoll = CONFIG.Dice.rolls.find(cls => cls.name === "DamageRoll");
     const roll = await new DamageRoll(`${amount}[${rule.damageType}]`).evaluate();
     const before = Number(target.hitPoints?.value ?? 0);
-    const receipt = await applyDamageWithReceipt(target, { damage: roll, token: target.getActiveTokens?.(true, true)?.[0] ?? undefined, skipIWR: false, rollOptions: new Set(["nonlethal"]) }, foundry.utils.randomID());
+    const receipt = await applyDamageWithReceipt(target, { damage: roll, token: requireToken(target, soleToken(target)), skipIWR: false, rollOptions: new Set(["nonlethal"]) }, foundry.utils.randomID());
     // (Nonlethal: brought to 0 Hit Points, it's knocked out rather than dying.)
     if (before > 0 && Number(target.hitPoints?.value ?? 1) <= 0) {
         for (const condition of (target.itemTypes?.condition ?? []).filter(entry => entry.slug === "dying")) await condition.delete().catch(() => null);

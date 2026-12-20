@@ -8,7 +8,7 @@ import { timedTempHp, riderChoice } from "./spellshape-runtime.js";
 import { MODULE_ID } from "./runtime-utils.js";
 
 import { noticeImmunity } from "./immunity-notice.js";
-import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { dealThroughToken } from "./token-identity.js";
 const cache = new Map();
 
 /** The item's text reading, kept while its description and rules are unchanged. */
@@ -405,7 +405,8 @@ export async function actionCastOnCard(message) {
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${item.name}</strong>: healing` }).catch(() => null);
         const before = Number(actor.hitPoints?.value ?? 0);
         // (Healing: PF2e's negative damage.)
-        await applyDamageKeepingHidden(actor, { damage: -roll.total, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined }).catch(() => null);
+        // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+        await dealThroughToken(actor, { roll, label: item.name, apply: { damage: -roll.total } }).catch(() => null);
         await say(`a rank-${rank} slot consumed: ${Number(actor.hitPoints?.value ?? 0) - before} Hit Points restored. ${read.table.join(" ")} (the table's)`);
         return { rank, healed: Number(actor.hitPoints?.value ?? 0) - before };
     }

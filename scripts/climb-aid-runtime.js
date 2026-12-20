@@ -6,7 +6,7 @@ import { tokenDistance } from "./token-distance.js";
 import { flatCheckPasses } from "../src/compiler/climb-aid.js";
 import { regradeCheck } from "../src/compiler/check-bonus-reaction.js";
 import { createNativeEffect, loadNativeEffectTemplate, prepareNativeEffectSource } from "./native-outcome-effects.js";
-import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { dealThroughToken } from "./token-identity.js";
 
 export async function climbAidOnCheck(message) {
     const context = message?.flags?.pf2e?.context;
@@ -369,8 +369,8 @@ export function lastDamageOf(actor) {
 export async function delayedDamageOnEnd(item) {
     const data = item?.flags?.[MODULE_ID]?.delayedDamage;
     if (!data || !item.actor || !game.user?.isGM || game.users.activeGM?.id !== game.user.id) return null;
-    const token = item.actor.getActiveTokens?.(true, true)?.[0] ?? undefined;
-    await applyDamageKeepingHidden(item.actor, { damage: data.amount, token, skipIWR: true });
+    // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+    await dealThroughToken(item.actor, { roll: data.amount, label: item.name, apply: { skipIWR: true } });
     try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: item.actor }), content: `<p><strong>${escapeHTML(data.spell)}</strong> ends: ${escapeHTML(item.actor.name)} takes the delayed ${data.amount} damage.</p><p class="pf2e-auto-gm-reminder">The attack's other effects apply now.</p>` }); } catch (_) {}
     return { dealt: data.amount };
 }

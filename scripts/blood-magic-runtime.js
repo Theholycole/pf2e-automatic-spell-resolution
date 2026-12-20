@@ -13,7 +13,7 @@ import { readBloodMagic } from "../src/compiler/blood-magic.js";
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from "./native-outcome-effects.js";
 import { startShapeCard, shapeDC } from "./spellshape-runtime.js";
 import { MODULE_ID, activeGM, escapeHTML } from "./runtime-utils.js";
-import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { dealThroughToken } from "./token-identity.js";
 
 const CONCEALED = "Compendium.pf2e.conditionitems.Item.DmAIPqOBomZ7H95W";
 const hasFeat = (actor, slug) => (actor.itemTypes?.feat ?? []).some(item => item.slug === slug);
@@ -80,7 +80,8 @@ export async function runBloodMagic(message, choice, { target = null, tenacious 
     if (!option) throw new Error("No such blood magic option.");
     if (data.used.length >= (data.twice ? 2 : 1)) throw new Error("This casting's blood magic has been used.");
     if (data.used.includes(choice)) throw new Error("Pick a different effect for the second.");
-    const recipient = option.who === "self" ? caster : (target ?? [...game.user.targets][0])?.actor ?? null;
+    const recipientToken = option.who === "self" ? null : (target ?? [...game.user.targets][0]) ?? null;
+    const recipient = option.who === "self" ? caster : recipientToken?.actor ?? null;
     if (!recipient) throw new Error("Target the creature first.");
     // (Blood Rising: "The target must be either you or the creature that triggered Blood Rising.")
     if (data.rising && option.who === "target" && data.triggerActorUuid && recipient.uuid !== data.triggerActorUuid && recipient !== caster) throw new Error("Blood Rising's target must be you or the creature whose spell triggered it.");
@@ -126,8 +127,9 @@ export async function runBloodMagic(message, choice, { target = null, tenacious 
         if (!type) throw new Error("The blood magic's damage type is unknown (the elemental bloodline's element).");
         const DamageRoll = CONFIG.Dice.rolls.find(roll => roll.name === "DamageRoll");
         const roll = await new DamageRoll(`${rank}[${type}]`).evaluate();
-        await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>Blood magic</strong> (${escapeHTML(line.name)}): ${escapeHTML(recipient.name)}` }).catch(() => null);
-        await applyDamageKeepingHidden(recipient, { damage: roll, token: recipient.getActiveTokens?.(true, true)?.[0], rollOptions: new Set(["blood-magic"]) });
+        // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+        await dealThroughToken(recipient, { roll, known: recipientToken ? { token: recipientToken } : undefined, label: "Blood magic",
+            message: { speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: name => `<strong>Blood magic</strong> (${escapeHTML(line.name)}): ${escapeHTML(name)}` }, apply: { rollOptions: new Set(["blood-magic"]) } });
         result = { damage: roll.total, type };
     } else if (option.spite) {
         const combat = game.combat?.started ? game.combat : null;

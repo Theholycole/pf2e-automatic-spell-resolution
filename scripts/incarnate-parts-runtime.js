@@ -5,6 +5,7 @@ import { applyDamageWithReceipt } from "./native-damage-receipt.js";
 import { isDying, recoverFromDying, revivedNote } from "./dying-recovery.js";
 import { prepareNoteEffectSource } from "./note-effects.js";
 import { MODULE_ID, escapeHTML } from "./runtime-utils.js";
+import { requireToken, soleToken } from "./token-identity.js";
 
 const damageRollClass = () => {
     const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
@@ -155,7 +156,7 @@ async function turnStartAttack(actor, effect, data) {
         const roll = await new (damageRollClass())(`${attack.formula}[${attack.type}]`, {}, { rollerId: game.user.id }).evaluate();
         const dealt = multiplier === 1 ? roll : roll.alter(multiplier, 0);
         await dealt.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(data.sourceItemName)}</strong> — the animals' attack (${["critical failure", "failure", "success", "critical success"][degree]})` });
-        await applyDamageWithReceipt(actor, { damage: dealt, token: actor.getActiveTokens?.(true, true)?.[0], rollOptions: new Set(), skipIWR: false }, foundry.utils.randomID());
+        await applyDamageWithReceipt(actor, { damage: dealt, token: requireToken(actor, soleToken(actor)), rollOptions: new Set(), skipIWR: false }, foundry.utils.randomID());
         total = dealt.total;
     }
     let offGuard = null;
@@ -315,7 +316,7 @@ export async function turnEndSaves(combat) {
             } else if (degree === 1) {
                 const damage = await new (damageRollClass())(`${suffocation.turns + 1}d${suffocation.die}`, {}, { rollerId: game.user.id }).evaluate();
                 await damage.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(data.sourceItemName)}</strong> — suffocating (DC ${dc} failed)` }).catch(() => null);
-                await applyDamageWithReceipt(actor, { damage, token: actor.getActiveTokens?.(true, true)?.[0], rollOptions: new Set(), skipIWR: true }, foundry.utils.randomID());
+                await applyDamageWithReceipt(actor, { damage, token: requireToken(actor, soleToken(actor)), rollOptions: new Set(), skipIWR: true }, foundry.utils.randomID());
                 done.push({ actorUuid: actor.uuid, degree, total: damage.total });
             } else done.push({ actorUuid: actor.uuid, degree, total: 0 });
             continue;
@@ -332,7 +333,7 @@ export async function turnEndSaves(combat) {
             const damage = await new (damageRollClass())(save.formula.replace(/^(\d+d\d+)\[([a-z]+)\]$/, "{$1[$2]}"), {}, { rollerId: game.user.id }).evaluate();
             const dealt = multiplier === 1 ? damage : damage.alter(multiplier, 0);
             await dealt.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(data.sourceItemName)}</strong> — the glyph's meteor (${["critical failure", "failure", "success", "critical success"][degree]})` });
-            await applyDamageWithReceipt(actor, { damage: dealt, token: actor.getActiveTokens?.(true, true)?.[0], rollOptions: new Set(), skipIWR: false }, foundry.utils.randomID());
+            await applyDamageWithReceipt(actor, { damage: dealt, token: requireToken(actor, soleToken(actor)), rollOptions: new Set(), skipIWR: false }, foundry.utils.randomID());
             total = dealt.total;
         }
         done.push({ actorUuid: actor.uuid, degree, total });

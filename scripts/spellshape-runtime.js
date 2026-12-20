@@ -20,6 +20,7 @@ import { catalystCastRider, catalystSaveRider, catalystSummoned } from "./cataly
 import { MODULE_ID, activeGM, escapeHTML, familiarOf } from "./runtime-utils.js";
 
 import { noticeImmunity } from "./immunity-notice.js";
+import { dealThroughToken } from "./token-identity.js";
 // (A wand just used: its charge spent moments before or after its spell's card.)
 const recentWandUse = new Map();
 
@@ -257,7 +258,8 @@ async function applyCastRiders(actor, message, shapes, facts, spell, rank) {
             const hp = () => Number(actor.hitPoints?.value ?? 0) + Number(actor.system?.attributes?.hp?.temp ?? 0);
             const before = hp();
             const DamageRollClass = CONFIG.Dice.rolls.find(cls => cls.name === "DamageRoll"); const roll = await new DamageRollClass(`{${amount}[${rider.damageType ?? "untyped"}]}`).evaluate();
-            await applyDamageKeepingHidden(actor, { damage: roll, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined, item: spell ?? undefined, rollOptions: new Set(["havok"]) }).catch(() => null);
+            // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+            await dealThroughToken(actor, { roll, label: shape.name ?? "Spellshape", apply: { item: spell ?? undefined, rollOptions: new Set(["havok"]) } }).catch(() => null);
             const taken = before - hp();
             if (rider.failsIfAvoided && taken < amount) {
                 const { loseSpell } = await import("./casting-rules-runtime.js");
@@ -433,8 +435,9 @@ async function applyCastRiders(actor, message, shapes, facts, spell, rank) {
             const targetToken = facts.targeted ? [...(game.user?.targets ?? [])][0] ?? null : null;
             const healed = targetToken?.actor ?? actor;
             const roll = await new Roll(`${rider.dice * (rider.perRank ? rank : 1)}d${rider.faces}`).evaluate();
-            await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(shape.name)}</strong>: healing for ${escapeHTML(healed.name)}` }).catch(() => null);
-            await applyDamageKeepingHidden(healed, { damage: -roll.total, token: healed.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+            // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+            await dealThroughToken(healed, { roll, known: targetToken ? { token: targetToken } : undefined, label: shape.name,
+                message: { speaker: ChatMessage.getSpeaker({ actor }), flavor: name => `<strong>${escapeHTML(shape.name)}</strong>: healing for ${escapeHTML(name)}` }, apply: { damage: -roll.total, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) } });
             results.push({ label: `${shape.name}: ${healed.name} regains ${roll.total} Hit Points`, status: "applied" });
         } else if (rider.type === "terrain" && rider.where === "placed-burst") {
             // (Garland Spell: "a garland of plants grows in a 10-foot burst in the spell's range" — grown from its card at the targeted token.)
@@ -2814,8 +2817,9 @@ export async function turnStartShapeHeal(combat) {
         const interval = Number(heal?.system?.heightening?.interval ?? 1);
         const dice = Number(base?.[1] ?? 1) + Math.floor((data.rank - Number(heal?.system?.level?.value ?? 1)) / interval) * Number(step?.[1] ?? 1);
         const roll = await new Roll(`${dice}d${base?.[2] ?? 8}`).evaluate();
-        await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(data.label)}</strong>: ${escapeHTML(data.spell)} on ${escapeHTML(actor.name)}` }).catch(() => null);
-        await applyDamageKeepingHidden(actor, { damage: -roll.total, token: actor.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+        // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+        await dealThroughToken(actor, { roll, label: data.label, message: { speaker: ChatMessage.getSpeaker({ actor }), flavor: name => `<strong>${escapeHTML(data.label)}</strong>: ${escapeHTML(data.spell)} on ${escapeHTML(name)}` },
+            apply: { damage: -roll.total, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) } });
         await effect.delete().catch(() => null);
         done.push({ healed: roll.total });
     }

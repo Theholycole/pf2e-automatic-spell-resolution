@@ -5,7 +5,7 @@
 //   sharp — "Whenever an enemy takes piercing or slashing damage, they also take 2d6 persistent bleed damage".
 
 import { MODULE_ID, activeGM, escapeHTML } from "./runtime-utils.js";
-import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { dealThroughToken } from "./token-identity.js";
 
 const optionsOf = actor => { try { return new Set(actor?.getRollOptions?.(["all"]) ?? []); } catch (_) { return new Set(); } };
 
@@ -13,8 +13,8 @@ async function damage(actor, formula, type, label) {
     const DamageRoll = CONFIG.Dice.rolls.find(roll => roll.name === "DamageRoll");
     const roll = await new DamageRoll(`${formula}[${type}]`).evaluate();
     await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(label)}</strong>` }).catch(() => null);
-    const token = actor.getActiveTokens?.(true, true)?.[0];
-    await applyDamageKeepingHidden(actor, { damage: roll, token, rollOptions: new Set([`${MODULE_ID}:note-watch`]) });
+    // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+    await dealThroughToken(actor, { roll, label, apply: { rollOptions: new Set([`${MODULE_ID}:note-watch`]) } });
     return roll.total;
 }
 

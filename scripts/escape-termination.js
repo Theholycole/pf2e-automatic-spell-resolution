@@ -5,7 +5,7 @@
 // each candidate. A creature Escapes from one restraint at a time, so the GM
 // confirms which matching Effect ends.
 import { activeUsers, escapeHTML, DEGREES } from "./runtime-utils.js";
-import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { dealThroughToken } from "./token-identity.js";
 
 export const ESCAPE_MODULE_ID = "pf2e-automatic-resolution";
 
@@ -189,7 +189,8 @@ export class EscapeTermination {
             if (escape.damage && actor) {
                 const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
                 const roll = await new DamageRoll(`(${escape.damage.formula})[persistent,${escape.damage.type}]`).evaluate();
-                await applyDamageKeepingHidden(actor, { damage: roll, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined, skipIWR: false });
+                // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+                await dealThroughToken(actor, { roll, label: "Escape", apply: { skipIWR: false } });
                 status[entryId] = `Ended by Escape; ${escape.damage.formula} persistent ${escape.damage.type} damage`;
             }
             // A creature escapes one restraint per check. Escape-ended Effects of the same cast on this creature are that one

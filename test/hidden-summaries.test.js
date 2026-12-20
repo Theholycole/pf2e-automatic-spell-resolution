@@ -7,6 +7,8 @@ import test from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { applyAreaFall, applyBacklash, carryOutForcedMovement, castTokenOf, targetHiddenNow } from "../scripts/basic-save-runtime.js";
+import { channelSmiteOnStrike } from "../scripts/plus-exploit-runtime.js";
+import { dealThroughToken, soleToken, verifiedToken } from "../scripts/token-identity.js";
 
 const GMS = ["gm", "gm2"];
 function world(t) {
@@ -20,7 +22,7 @@ function world(t) {
     let serial = 0;
     globalThis.foundry = { utils: { escapeHTML: String, randomID: () => `id-${++serial}`, deepClone: structuredClone } };
     globalThis.CONFIG = { Dice: { rolls: [class DamageRoll {
-        constructor(formula) { this.formula = formula; this.total = parseInt(formula, 10); }
+        constructor(formula) { this.formula = formula; this.total = parseInt(String(formula).replace(/^\D+/, ""), 10); }
         async evaluate() { return this; }
         async toMessage(data, options = {}) { messages.push({ kind: "roll", whisper: options.messageMode === "gm" ? GMS : [], speaker: data.speaker, text: data.flavor }); }
     }] } };
@@ -178,7 +180,9 @@ test("the cast token: recorded first, then the cast message's, then a token acto
     assert.equal(await castTokenOf({ sourceMessageId: "foreign" }, caster.actor), null);
     assert.equal(await castTokenOf({ sourceTokenUuid: other.token.uuid }, caster.actor), null);
     caster.actor.getActiveTokens = () => [{ document: caster.token }];
-    assert.equal((await castTokenOf({ sourceMessageId: "foreign" }, caster.actor)).name, "Caster Token");
+    // (A recorded identity is authoritative: the cast message's foreign token gives none, even with one active token.)
+    assert.equal(await castTokenOf({ sourceMessageId: "foreign" }, caster.actor), null);
+    assert.equal((await castTokenOf({}, caster.actor)).name, "Caster Token");
     assert.equal(await castTokenOf({}, null), null);
 });
 
@@ -199,4 +203,82 @@ test("no module script deals PF2e damage to a token outside the hidden-aware hel
         .flatMap(name => readFileSync(new URL(name, dir), "utf8").split("\n").map((line, index) => [name, index + 1, line]))
         .filter(([, , line]) => /\.applyDamage\(\{[^)]*\btoken\b/.test(line)).map(([name, line]) => `${name}:${line}`);
     assert.deepEqual(direct, []);
+    // (Nor through a creature's first active token: Astra's batch on 48cff4b.)
+    const firstTwin = readdirSync(dir).filter(name => name.endsWith(".js"))
+        .flatMap(name => readFileSync(new URL(name, dir), "utf8").split("\n").map((line, index) => [name, index + 1, line]))
+        .filter(([, , line]) => /(applyDamageKeepingHidden|applyDamageWithReceipt)\(.*getActiveTokens\?\.\([^)]*\)\?\.\[0\]/.test(line)).map(([name, line]) => `${name}:${line}`);
+    assert.deepEqual(firstTwin, []);
+});
+
+// Astra's batch on 48cff4b: a recorded caster token is authoritative; Channel Smite+ through the Strike's own target token.
+test("Massacre: the recorded hidden caster deleted (or replaced) with only a visible twin left — rolled for the GMs, nothing public", async t => {
+    for (const replaced of [false, true]) {
+        const { messages, applied, creature } = world(t);
+        const caster = creature("Secret Necromancer", "Hidden Caster", true), guard = creature("Real Guard", "Hooded Figure", false);
+        const twin = { ...caster.token, uuid: "Scene.s.Token.twin", name: "Visible Twin", hidden: false };
+        caster.actor.getActiveTokens = () => [twin];
+        const recorded = caster.token.uuid;
+        // (Deleted: the uuid finds nothing. Replaced: the uuid now finds another actor's token.)
+        const stranger = creature("Stranger", "Stranger Token", false);
+        globalThis.fromUuid = async uuid => uuid === recorded ? (replaced ? stranger.token : null) : uuid === guard.target.tokenUuid ? guard.token : uuid === guard.target.actorUuid ? guard.actor : uuid === caster.actor.uuid ? caster.actor : null;
+        globalThis.game.messages = new Map([["cast", { token: null, speaker: { token: "gone" } }]]);
+        const result = await applyBacklash({ spellName: "Massacre", sourceTokenUuid: recorded, sourceMessageId: "cast", sourceActorUuid: caster.actor.uuid, targets: [guard.target], backlash: BACKLASH });
+        assert.deepEqual(applied, ["Real Guard"], `replaced ${replaced}`);
+        assert.equal(result.hit.find(entry => entry.manual)?.amount, 20);
+        assert.doesNotMatch(publicText(messages), /Secret Necromancer|Hidden Caster|Visible Twin|Stranger|20/);
+        assert.match(gmText(messages), /apply the caster's 20 by hand/);
+    }
+});
+
+function smiteWorld(t) {
+    const w = world(t);
+    Object.assign(globalThis.game.user, { isGM: true, isActiveGM: true });
+    globalThis.game.users.activeGM = globalThis.game.user;
+    return w;
+}
+const smiter = () => ({ name: "Cleric", getFlag: () => ({ actions: 2, dice: "2d6", type: "spirit", name: "Channel Smite" }), unsetFlag: async () => {} });
+const strike = (actor, token) => ({ actor: smiter(), flags: { pf2e: { context: { type: "attack-roll", options: ["item:melee"], outcome: "success", target: { actor: actor.uuid, ...(token ? { token } : {}) } } } } });
+
+test("Channel Smite+: a hidden target with a visible linked twin listed first — through the Strike's token, named by it, all GM-only", async t => {
+    const { messages, applied, creature } = smiteWorld(t);
+    const foe = creature("Secret Monster", "Hidden Foe", true);
+    foe.actor.getActiveTokens = () => [{ ...foe.token, name: "Visible Twin", hidden: false, uuid: "Scene.s.Token.twin" }, foe.token];
+    await channelSmiteOnStrike(strike(foe.actor, foe.token.uuid));
+    assert.deepEqual(applied, ["Secret Monster"]);
+    assert.equal(publicText(messages), "");
+    assert.match(gmText(messages), /Channel Smite<\/strong>: Hidden Foe[\s\S]*Hidden Foe takes/);
+    assert.doesNotMatch(gmText(messages), /Visible Twin|Secret Monster/);
+});
+
+test("Channel Smite+: a visible target is public by its token's name; no target token and twins — the GMs apply it", async t => {
+    const { messages, applied, creature } = smiteWorld(t);
+    const foe = creature("Orc Actor", "Hooded Figure", false);
+    await channelSmiteOnStrike(strike(foe.actor, foe.token.uuid));
+    assert.deepEqual(applied, ["Orc Actor"]);
+    assert.match(publicText(messages), /Channel Smite<\/strong>: Hooded Figure/);
+    assert.doesNotMatch(publicText(messages), /Orc Actor/);
+    messages.length = 0; applied.length = 0;
+    foe.actor.getActiveTokens = () => [{ ...foe.token, uuid: "Scene.s.Token.twin", name: "Twin" }, foe.token];
+    await channelSmiteOnStrike(strike(foe.actor, null));
+    assert.deepEqual(applied, []);
+    assert.equal(publicText(messages), "");
+    assert.match(gmText(messages), /Orc Actor's token couldn't be identified for sure.*Apply \d+ damage by hand/);
+});
+
+test("verifiedToken / soleToken / dealThroughToken: a known token is authoritative; with nothing known, only a sole token", async t => {
+    const { messages, applied, creature } = world(t);
+    const a = creature("A", "A Token", false), b = creature("B", "B Token", false);
+    assert.equal((await verifiedToken(a.actor, { tokenUuid: a.token.uuid })).name, "A Token");
+    assert.equal(await verifiedToken(a.actor, { tokenUuid: b.token.uuid }), null);
+    assert.equal(await verifiedToken(a.actor, { tokenUuid: "Scene.s.Token.gone" }), null);
+    assert.equal(await verifiedToken(a.actor, { token: b.token }), null);
+    assert.equal(soleToken(a.actor).name, "A Token");
+    a.actor.getActiveTokens = () => [a.token, { ...a.token, uuid: "Scene.s.Token.twin" }];
+    assert.equal(soleToken(a.actor), null);
+    a.actor.token = a.token;
+    assert.equal(soleToken(a.actor).name, "A Token");
+    delete a.actor.token;
+    const healed = await dealThroughToken(a.actor, { roll: 5, label: "Heal", apply: { damage: -5 } });
+    assert.deepEqual([healed.applied, applied.length], [false, 0]);
+    assert.match(gmText(messages), /<strong>Heal<\/strong>: A's token couldn't be identified for sure.*Apply 5 healing by hand/);
 });

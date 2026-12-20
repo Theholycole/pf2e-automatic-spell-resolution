@@ -8,12 +8,13 @@
 import { readItemSpellshape } from "../src/compiler/item-spellshape.js";
 import { readSpellshapeFeat } from "../src/compiler/spellshape-readers.js";
 import { riderChoice, timedConditions, shapeEffect, timedTempHp, castTargetActors, shapeDC, startShapeCard, pendingShapeEffect, shapeSpellFacts, tokensWithin } from "./spellshape-runtime.js";
-import { applyDamageWithReceipt, applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { applyDamageWithReceipt } from "./native-damage-receipt.js";
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from "./native-outcome-effects.js";
 import { tokenDistance, tokenDocumentDistance } from "./token-distance.js";
 import { DEGREES, MODULE_ID, activeGM, allied, core, escapeHTML, gmIds } from "./runtime-utils.js";
 
 import { noticeImmunity } from "./immunity-notice.js";
+import { dealThroughToken } from "./token-identity.js";
 const damageRollClass = () => CONFIG.Dice.rolls.find(roll => roll.name === "DamageRoll");
 const capital = text => `${text[0].toUpperCase()}${text.slice(1)}`;
 
@@ -54,8 +55,9 @@ export async function armItemSpellshape(message, item) {
     // would be healed by void effects." — the total, untyped, taken whatever the wielder's defences; the spell's extra damage is that total.)
     if (activation.arm?.type === "self-damage") {
         const roll = await new (damageRollClass())(`${activation.arm.formula}[${activation.arm.damageType}]`).evaluate();
-        await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(activation.label)}</strong>: damage to ${escapeHTML(actor.name)}` }).catch(() => null);
-        await applyDamageKeepingHidden(actor, { damage: roll.total, token: actor.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set() });
+        // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+        await dealThroughToken(actor, { roll, label: activation.label, message: { speaker: ChatMessage.getSpeaker({ actor }), flavor: name => `<strong>${escapeHTML(activation.label)}</strong>: damage to ${escapeHTML(name)}` },
+            apply: { damage: roll.total, skipIWR: true, rollOptions: new Set() } });
         pending.armed = roll.total;
     }
     return pendingShapeEffect(actor, item, "Item", pending);

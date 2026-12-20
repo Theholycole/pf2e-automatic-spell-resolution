@@ -138,6 +138,7 @@ import { disbeliefPain } from "./disbelief-pain.js";
 import { suppressionSave } from "./suppression-save-runtime.js";
 
 import { noticeImmunity } from "./immunity-notice.js";
+import { dealThroughToken, requireToken, soleToken } from "./token-identity.js";
 export const MODULE_ID = "pf2e-automatic-resolution";
 
 // (2026-11-11) A cast refused because a creature is temporarily immune: the GM told (the core's immunity notice), then the error the caster sees.
@@ -5145,7 +5146,7 @@ export class EffectRuntime {
             formula = roll.formula;
             await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(data.spell)}</strong>: ${number} ${escapeHTML(data.per)}${number === 1 ? "" : "s"}` });
             const spell = data.sourceItemUuid ? await castSpellFromUuid(data) : null;
-            receipt = await applyDamageWithReceipt(caster, { damage: roll, token: caster.getActiveTokens?.(true, true)?.[0] ?? undefined, item: spell ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
+            receipt = await applyDamageWithReceipt(caster, { damage: roll, token: requireToken(caster, soleToken(caster)), item: spell ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
         }
         await effectDocument.delete();
         return { status: "ended", count: number, formula, damage: receipt?.damage ?? 0 };
@@ -5477,7 +5478,7 @@ export class EffectRuntime {
         const roll = await new DamageRoll(`(${data.healing} + ${absorbed})[healing]`).evaluate();
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(data.spell)}</strong>: the ward absorbs ${absorbed} damage and heals (${escapeHTML(data.healing)} + ${absorbed})` });
         const spell = data.sourceItemUuid ? await castSpellFromUuid(data) : null;
-        await applyDamageWithReceipt(actor, { damage: -roll.total, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined, item: spell ?? undefined, rollOptions: new Set(["item:trait:healing", "item:trait:vitality"]), skipIWR: false }, randomID());
+        await applyDamageWithReceipt(actor, { damage: -roll.total, token: requireToken(actor, soleToken(actor)), item: spell ?? undefined, rollOptions: new Set(["item:trait:healing", "item:trait:vitality"]), skipIWR: false }, randomID());
         await effect.delete();
         await actor.createEmbeddedDocuments("Item", [{ name: `${data.spell}: can't cast again`, type: "effect", img: "icons/svg/clockwork.svg", flags: { [MODULE_ID]: { spellImmunity: { key: data.key } } },
             system: { duration: { value: data.lockout.value, unit: data.lockout.unit, expiry: "turn-start", sustained: false }, start: { value: game.time.worldTime, initiative: game.combat?.combatant?.initiative ?? null }, rules: [] } }]);
@@ -6748,7 +6749,7 @@ export class EffectRuntime {
         if (!data) throw new Error("This Effect holds no pool.");
         const actor = effectDocument.actor, amount = Math.min(data.transfer, data.pool);
         const wasDying = isDying(actor);
-        await applyDamageWithReceipt(actor, { damage: -amount, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined, item: undefined, rollOptions: new Set(data.traits.map(trait => `item:trait:${trait}`)), skipIWR: false }, randomID());
+        await applyDamageWithReceipt(actor, { damage: -amount, token: requireToken(actor, soleToken(actor)), item: undefined, rollOptions: new Set(data.traits.map(trait => `item:trait:${trait}`)), skipIWR: false }, randomID());
         await recoverFromDying(actor, wasDying);
         const pool = data.pool - amount;
         if (pool <= 0) { await effectDocument.delete(); try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escapeHTML(data.spell)}</strong>: the pool is empty; the stone breaks and the spell ends.</p>` }); } catch (_) {} }
@@ -7205,7 +7206,7 @@ export class EffectRuntime {
         const actor = effectDocument.actor, hp = actor.system.attributes.hp;
         const cap = Math.floor(Number(hp.max) * data.capFraction);
         const healed = Math.max(0, Math.min(data.amount, cap - Number(hp.value)));
-        if (healed > 0) await applyDamageWithReceipt(actor, { damage: -healed, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined, item: undefined, rollOptions: new Set(["item:trait:healing"]), skipIWR: true }, randomID());
+        if (healed > 0) await applyDamageWithReceipt(actor, { damage: -healed, token: requireToken(actor, soleToken(actor)), item: undefined, rollOptions: new Set(["item:trait:healing"]), skipIWR: true }, randomID());
         if (round) await effectDocument.setFlag(MODULE_ID, "strikeHeal.round", round);
         return { status: healed > 0 ? "recovered" : "capped", healed, cap };
     }
@@ -8786,7 +8787,8 @@ export class EffectRuntime {
         for (const slug of ["dying", "unconscious"]) { const condition = target.getCondition?.(slug); if (condition) await condition.delete(); }
         await target.update({ "system.attributes.hp.value": 1 });
         const casterToken = sourceActor.getActiveTokens?.(true, false)?.[0];
-        if (rest > 0) await applyDamageKeepingHidden(sourceActor, { damage: rest, token: casterToken?.document ?? undefined, skipIWR: data.ignoreIWR === true });
+        // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+        if (rest > 0) await dealThroughToken(sourceActor, { roll: rest, label: plan.source.name, apply: { skipIWR: data.ignoreIWR === true } });
         for (const actor of [target, sourceActor]) {
             const wounded = actor.getCondition?.("wounded");
             if (wounded) await actor.increaseCondition("wounded"); else await actor.increaseCondition("wounded", { value: data.wounded });
@@ -8807,7 +8809,8 @@ export class EffectRuntime {
         const hp = ally.system.attributes.hp;
         const restored = Math.min(moved, Math.max(0, Number(hp.max) - Number(hp.value)));
         if (restored > 0) await ally.update({ "system.attributes.hp.value": Number(hp.value) + restored });
-        await applyDamageKeepingHidden(sourceActor, { damage: moved, token: casterToken?.document ?? undefined, skipIWR: true });
+        // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+        await dealThroughToken(sourceActor, { roll: moved, label: plan.source.name, apply: { skipIWR: true } });
         try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content: `<h3>${escapeHTML(plan.source.name)}</h3><p>${moved} of ${escapeHTML(ally.name)}'s damage is redirected to ${escapeHTML(sourceActor.name)} (no immunities, weaknesses or resistances).</p>${data.notes.map(note => `<p class="pf2e-auto-gm-reminder">${escapeHTML(note)}</p>`).join("")}` }); } catch (_) {}
         return { status: "applied", plan, moved, restored };
     }
@@ -10549,7 +10552,9 @@ export class EffectRuntime {
         if (!formula) throw new Error(`${data.spellName}: give what was taken.`);
         const DamageRollClass = CONFIG.Dice.rolls.find(cls => cls.name === "DamageRoll") ?? Roll;
         const roll = await new DamageRollClass(formula).evaluate();
-        await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: ${escapeHTML(token.name)} loses ${data.kind === "lore" ? "a Lore skill" : `a rank ${units} spell`}` });
+        // (Astra's batch on 48cff4b: a hidden token's loss is the GMs'.)
+        await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: ${escapeHTML(token.name)} loses ${data.kind === "lore" ? "a Lore skill" : `a rank ${units} spell`}` },
+            (token.document ?? token)?.hidden === true ? { messageMode: "gm" } : {});
         const before = Number(token.actor.system?.attributes?.hp?.value ?? 0);
         await applyDamageKeepingHidden(token.actor, { damage: roll, token, item: data.sourceItemUuid ? await castSpellFromUuid(data) : undefined, rollOptions: new Set() });
         await message.setFlag(MODULE_ID, "stealDamage", { ...data, stolen: { actorUuid: token.actor.uuid, units, outcome } });
@@ -11742,7 +11747,7 @@ export class EffectRuntime {
         if (data.selfHeal) {
             const amount = Number(data.selfHeal.perRank) * castRank;
             const wasDying = isDying(sourceActor);
-            const receipt = await applyDamageWithReceipt(sourceActor, { damage: -amount, token: sourceActor.getActiveTokens?.()?.[0]?.document, item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
+            const receipt = await applyDamageWithReceipt(sourceActor, { damage: -amount, token: requireToken(sourceActor, soleToken(sourceActor)), item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
             await recoverFromDying(sourceActor, wasDying);
             healed = { amount, receipt };
         }
@@ -12464,7 +12469,8 @@ export class EffectRuntime {
             // (PF2e's untyped damage: no flavor.)
             const roll = await new DamageRoll(`{${data.formula}}`).evaluate();
             await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: expelled from the damaged ${escapeHTML(data.substance ?? "plant")}` });
-            await applyDamageKeepingHidden(caster, { damage: roll, token: caster.getActiveTokens?.(true, true)?.[0] });
+            // (Astra's batch on 48cff4b: through the creature's known token — never its first twin; none known for sure, the GMs apply it.)
+            await dealThroughToken(caster, { roll, label: data.spellName });
             total = roll.total;
         }
         await this.ongoing.request("end", { castId: data.castId });
@@ -13624,7 +13630,7 @@ export async function cauterizeTarget(actor, data, { castInstanceId, castRank, s
     const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
     const roll = await new DamageRoll(data.damage).evaluate();
     try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(spellName)}</strong>: ${escapeHTML(actor.name)} takes the fire to seal the wound` }); } catch (_) {}
-    await applyDamageWithReceipt(actor, { damage: roll, token: actor.getActiveTokens?.()?.[0]?.document, item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: true }, randomID());
+    await applyDamageWithReceipt(actor, { damage: roll, token: requireToken(actor, soleToken(actor)), item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: true }, randomID());
     const template = await loadNativeEffectTemplate(data.effect.uuid);
     if (template) await createNativeEffect(actor, prepareNativeEffectSource(template, { castInstanceId, castRank, sourceActorUuid: sourceActor.uuid, sourceItemUuid: itemOrSource?.uuid ?? null,
         sourceItemName: spellName, targetActorUuid: actor.uuid }));
