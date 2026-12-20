@@ -1266,6 +1266,14 @@ async function applyBacklash(state) {
 }
 
 // What the players' copy of a GM-only save card may hold (#updateMirror): renderCard's fields, an owner's rollSave's, and the spell's lookup.
+// (Batch 13: a row on the players' copy — who, its degree, its revisions and what an owner's roll reads; no totals, GM review or results.)
+export const MIRROR_TARGET_FIELDS = Object.freeze(["id", "actorUuid", "tokenUuid", "name", "mode", "level", "traits", "excluded", "revision", "eligible", "confirmation", "degreeAdjustment", "degree", "rolledDegree", "degreeOverride", "rollRevision", "reroll", "supportsHeroPoints", "applicationStatus", "shapeHalf", "secondaryOf"]);
+export const MIRROR_SECONDARY_FIELDS = Object.freeze(["followUpId", "degree", "rollRevision", "reroll"]);
+export function mirrorRow(target) {
+    const row = Object.fromEntries(MIRROR_TARGET_FIELDS.filter(key => target[key] !== undefined).map(key => [key, clone(target[key])]));
+    row.secondary = target.secondary ? Object.fromEntries(MIRROR_SECONDARY_FIELDS.filter(key => target.secondary[key] !== undefined).map(key => [key, clone(target.secondary[key])])) : null;
+    return row;
+}
 export const MIRROR_FIELDS = Object.freeze(["spellName", "status", "castId", "castRank", "dc", "saveStatistic", "saveIsBasic", "saveChoice", "outcomes", "damage", "dataNotes", "reminders", "lost", "bolster", "traitVariant", "targetUpgrade", "shapeHone", "attackAdjustment", "attackBonus", "attackDefense", "attackNumber", "sharedMultipleAttackPenalty", "overlayIds", "shapeMessageId", "sourceMessageId", "sourceActorUuid", "sourceItemUuid", "originalSpellSource", "recoverySource", "areaFall", "gmOnly"]);
 function stateFromCard(card) {
     return clone(card?.getFlag(MODULE_ID, "basicSaveState") ?? card?.flags?.[MODULE_ID]?.basicSaveState ?? card?.flags?.[MODULE_ID]?.basicSaveMirror ?? null);
@@ -5961,7 +5969,7 @@ export class BasicSaveRuntime {
         // (Batch 12, Astra's standards 2: the players' copy carries only what its rendering and an owner's roll read — a projection, not the
         // GM's state minus some fields — so GM-only state added later never reaches it.)
         const view = Object.fromEntries(MIRROR_FIELDS.filter(key => state[key] !== undefined).map(key => [key, clone(state[key])]));
-        view.targets = clone(shown);
+        view.targets = shown.map(mirrorRow);
         view.messageId = mirror.id;
         view.mirrorOf = card.id;
         await mirror.update({ content: renderCard(view), whisper, [`flags.${MODULE_ID}.basicSaveMirror`]: view });

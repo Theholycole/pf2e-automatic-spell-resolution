@@ -417,7 +417,8 @@ export async function runReservoirButton(message, action) {
             if (left?.storedId === storedId) {
                 QUARANTINE.add(storedId);
                 await actor.setFlag(MODULE_ID, `spellReservoir.${weapon.id}.quarantined`, true).catch(() => null);
-                await ChatMessage.create({ whisper: gmIds(), content: `<p class="pf2e-auto-gm-reminder"><strong>Spell Reservoir</strong> (GM): ${escapeHTML(data.spell.name)} was written into ${escapeHTML(weapon.name)} but couldn't be recorded or taken back out. It can't be released; the cast wasn't lost. Clear it with Safe Release, or remove it from ${escapeHTML(actor.name)}'s flags.</p>` }).catch(() => null);
+                // (Batch 13: the GM's warning carries its own recovery button, bound to this orphan's id.)
+                await ChatMessage.create({ whisper: gmIds(), flags: { [MODULE_ID]: { kind: "item-cast-card", reservoir: { actorUuid: actor.uuid, weaponId: weapon.id, orphanId: storedId, spell: { name: data.spell.name } } } }, content: `<section class="pf2e-auto-runtime-card"><p class="pf2e-auto-gm-reminder"><strong>Spell Reservoir</strong> (GM): ${escapeHTML(data.spell.name)} was written into ${escapeHTML(weapon.name)} but couldn't be recorded or taken back out. It can't be released; the cast wasn't lost.</p><button type="button" data-pf2e-auto-reservoir="clear-orphan">Safe Release: clear it from ${escapeHTML(weapon.name)}</button></section>` }).catch(() => null);
                 throw new Error(`This card couldn't record ${data.spell.name} stored, and it couldn't be taken back out of ${weapon.name}: it's held there unusable until the GM clears it. The spell isn't lost.`);
             }
             throw new Error(`This card couldn't record ${data.spell.name} stored; nothing was stored and the spell isn't lost.`);
@@ -427,6 +428,16 @@ export async function runReservoirButton(message, action) {
         // (The card now says so, with the rune's Safe Release: "Harmlessly expend the stored spell" — 2026-10-29, the item module's ask.)
         await message.update({ content: `<section class="pf2e-auto-runtime-card"><p><strong>Spell Reservoir</strong>: ${escapeHTML(data.spell.name)} (rank ${data.spell.rank}) is stored in ${escapeHTML(weapon.name)}; a hit with it can release it (Channeled Release).</p><button type="button" data-pf2e-auto-reservoir="expend">Safe Release: empty ${escapeHTML(weapon.name)}</button></section>` }).catch(() => null);
         return { stored: data.spell.name };
+    });
+    // (Batch 13: the GM's recovery of a quarantined orphan — that id only; anything else stored there now is left alone.)
+    if (action === "clear-orphan") return onWeapon(actor, weapon, async () => {
+        if (!game.user?.isGM) throw new Error("Only a GM can clear it.");
+        const held = stored(actor, weapon);
+        if (!held || held.storedId !== data.orphanId) throw new Error(`${weapon.name} no longer holds that orphaned spell; nothing was cleared.`);
+        if (!(await emptyWeapon(actor, weapon, held, "cleared"))) throw new Error(`${weapon.name}'s orphaned spell couldn't be cleared.`);
+        QUARANTINE.delete(held.storedId);
+        await message.update?.({ content: `<p class="pf2e-auto-gm-reminder"><strong>Spell Reservoir</strong> (GM): ${escapeHTML(held.name)} cleared from ${escapeHTML(weapon.name)}; it can hold a new spell.</p>` })?.catch?.(() => null);
+        return { cleared: held.name };
     });
     // (Safe Release: the stored spell expended harmlessly, the weapon free for another — the one this card stored.)
     if (action === "expend") return reservoirExpend({ actor, weapon, storedId: message.flags?.[MODULE_ID]?.reservoir?.storedId ?? data.storedId ?? null });

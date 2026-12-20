@@ -14,7 +14,7 @@ globalThis.CONFIG = { queries: {} };
 
 const { runReservoirButton } = await import('../scripts/item-cast-runtime.js');
 const { settleClaim } = await import('../scripts/claims.js');
-const { MIRROR_FIELDS } = await import('../scripts/basic-save-runtime.js');
+const { MIRROR_FIELDS, mirrorRow } = await import('../scripts/basic-save-runtime.js');
 const { MODULE_ID: id } = await import('../scripts/runtime-utils.js');
 
 test('Spell Reservoir: card link and rollback both vetoed → quarantined; release refused; a GM Safe Release clears it', async () => {
@@ -38,6 +38,16 @@ test('Spell Reservoir: card link and rollback both vetoed → quarantined; relea
   const release = { id: 'rel', flags: { [id]: { reservoir: { actorUuid: 'Actor', weaponId: 'weapon', targetUuid: 'Victim', storedId: 'new' } } }, async update() {} };
   globalThis.fromUuid = async uuid => (uuid === 'Actor' ? actor : uuid === 'Victim' ? { id: 'Victim' } : null);
   await assert.rejects(runReservoirButton(release, 'release'), /can't be released/);
+  // (Batch 13: the GM's warning carries a recovery button bound to the orphan's id; a stale one refuses, the right one clears it.)
+  const warning = posted.find(m => m.flags?.[id]?.reservoir?.orphanId);
+  assert.ok(warning && /data-pf2e-auto-reservoir="clear-orphan"/.test(warning.content), 'a recovery button');
+  const stale = { id: 'w0', flags: { [id]: { reservoir: { ...warning.flags[id].reservoir, orphanId: 'older' } } }, async update() {} };
+  await assert.rejects(runReservoirButton(stale, 'clear-orphan'), /no longer holds that orphaned spell/);
+  assert.equal(at('spellReservoir.weapon.storedId'), 'new');
+  actor.unsetFlag = async (_, path) => { const parts = path.split('.'); const last = parts.pop(); delete parts.reduce((o, k) => o?.[k], flags)[last]; };
+  const result = await runReservoirButton({ id: 'w1', flags: warning.flags, async update() {} }, 'clear-orphan');
+  assert.deepEqual(result, { cleared: 'Test' });
+  assert.equal(at('spellReservoir.weapon'), undefined);
 });
 
 test('a GM reset that fails to save keeps the claim refused, even after it would have gone stale; a saved reset frees it', async () => {
@@ -65,4 +75,9 @@ test('a GM reset that fails to save keeps the claim refused, even after it would
 test("the players' copy of a save card: a fixed list of fields, no GM review state", () => {
   assert.ok(MIRROR_FIELDS.includes('targets') === false && MIRROR_FIELDS.includes('spellName') && MIRROR_FIELDS.includes('castId'));
   for (const secret of ['reviewRequired', 'reviewReason', 'mirrorId', 'lifecycle', 'gmNotes']) assert.ok(!MIRROR_FIELDS.includes(secret), secret);
+});
+
+test("the players' copy: each row and its secondary projected — no totals, no GM-only fields", () => {
+  const row = mirrorRow({ id: 'hero', name: 'Hero', degree: 'failure', saveTotal: 12345, saveNatural: 7, privateSentinel: 'S', reviewRequired: true, hpBefore: 30, secondary: { followUpId: 'f', degree: 'success', saveTotal: 999, reviewRequired: true } });
+  assert.deepEqual(row, { id: 'hero', name: 'Hero', degree: 'failure', secondary: { followUpId: 'f', degree: 'success' } });
 });
