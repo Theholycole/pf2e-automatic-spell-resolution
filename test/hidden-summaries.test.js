@@ -25,11 +25,11 @@ function world(t) {
     globalThis.CONFIG = { Dice: { rolls: [class DamageRoll {
         constructor(formula) { this.formula = formula; this.total = parseInt(String(formula).replace(/^\D+/, ""), 10); }
         async evaluate() { return this; }
-        async toMessage(data, options = {}) { messages.push({ kind: "roll", whisper: options.messageMode === "gm" ? GMS : [], speaker: data.speaker, text: data.flavor }); }
+        async toMessage(data, options = {}) { if (globalThis.__rollPost) return globalThis.__rollPost(); const message = { kind: "roll", whisper: options.messageMode === "gm" ? GMS : [], speaker: data.speaker, text: data.flavor }; messages.push(message); return message; }
     }] } };
     globalThis.ChatMessage = {
         getSpeaker: ({ actor, token } = {}) => ({ alias: (token?.document ?? token)?.name ?? actor?.name ?? null }),
-        async create(data) { messages.push({ kind: "summary", whisper: data.whisper ?? [], speaker: data.speaker, text: data.content }); }
+        async create(data) { if (globalThis.__chatPost) return globalThis.__chatPost(); const message = { kind: "summary", whisper: data.whisper ?? [], speaker: data.speaker, text: data.content }; messages.push(message); return message; }
     };
     // PF2e's applyDamage: its damage-taken message goes through preCreateChatMessage (the module's hidden-token whisper) first.
     const applied = [];
@@ -322,3 +322,50 @@ for (const mode of ["visible", "hidden", "twin", "deleted"]) {
         }
     });
 }
+
+// Astra's review of b825e62: the by-hand amount reaches a GM even when the roll's message is vetoed or throws — the same total, no reroll.
+for (const failure of ["vetoed", "throws"]) {
+    test(`Mutilate caster damage: unknown token and the roll message ${failure} — a GM whisper with the same 3; chat failing too — a local warning`, async t => {
+        for (const chatFails of [false, true]) {
+            const { messages, applied, creature } = world(t);
+            const { actor, token } = creature("True Caster", "Hidden Caster", true);
+            actor.getActiveTokens = () => [{ ...token, name: "Visible Twin", uuid: "Scene.s.Token.twin", hidden: false }];
+            const find = globalThis.fromUuid; globalThis.fromUuid = async uuid => uuid === token.uuid ? null : find(uuid);
+            const warnings = []; const priorUi = globalThis.ui;
+            globalThis.ui = { notifications: { warn: text => warnings.push(text) } };
+            let rolls = 0; const Roll = CONFIG.Dice.rolls[0], evaluate = Roll.prototype.evaluate;
+            Roll.prototype.evaluate = async function () { rolls += 1; return evaluate.call(this); };
+            globalThis.__rollPost = failure === "vetoed" ? async () => null : async () => { throw new Error("post failed"); };
+            if (chatFails) globalThis.__chatPost = async () => { throw new Error("chat down"); };
+            t.after(() => { delete globalThis.__rollPost; delete globalThis.__chatPost; globalThis.ui = priorUi; Roll.prototype.evaluate = evaluate; });
+            const state = { spellName: "Mutilate", sourceActorUuid: actor.uuid, sourceTokenUuid: token.uuid, damage: { casterDamage: { formula: "3", type: "slashing" } } };
+            const damageApplied = await runCasterDamage(state);
+            delete globalThis.__rollPost; delete globalThis.__chatPost; globalThis.ui = priorUi; Roll.prototype.evaluate = evaluate;
+            assert.deepEqual([damageApplied, applied, state.casterDamageResult.manual, state.casterDamageResult.total, rolls], [false, [], true, 3, 1]);
+            assert.equal(publicText(messages), "");
+            if (chatFails) {
+                assert.equal(messages.length, 0);
+                assert.equal(warnings.length, 1);
+                assert.match(warnings[0], /apply 3 by hand/);
+            } else {
+                assert.equal(warnings.length, 0);
+                assert.equal(messages.length, 1);
+                assert.match(gmText(messages), /apply 3 by hand/);
+            }
+        }
+    });
+}
+
+test("Mutilate caster damage: unknown token, the roll message delivered — that one GM message only, no fallback", async t => {
+    const { messages, creature } = world(t);
+    const { actor, token } = creature("True Caster", "Hidden Caster", true);
+    actor.getActiveTokens = () => [{ ...token, name: "Visible Twin", uuid: "Scene.s.Token.twin", hidden: false }];
+    const find = globalThis.fromUuid; globalThis.fromUuid = async uuid => uuid === token.uuid ? null : find(uuid);
+    const warnings = []; const priorUi = globalThis.ui;
+    globalThis.ui = { notifications: { warn: text => warnings.push(text) } };
+    t.after(() => { globalThis.ui = priorUi; });
+    const state = { spellName: "Mutilate", sourceActorUuid: actor.uuid, sourceTokenUuid: token.uuid, damage: { casterDamage: { formula: "3", type: "slashing" } } };
+    await runCasterDamage(state);
+    assert.deepEqual([messages.length, messages[0].kind, warnings.length], [1, "roll", 0]);
+    assert.match(gmText(messages), /apply 3 by hand/);
+});

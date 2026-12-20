@@ -5462,9 +5462,24 @@ export class BasicSaveRuntime {
                 const flavor = casterToken
                     ? `<strong>${escapeHTML(state.spellName)}</strong>: the caster's own damage (${escapeHTML(casterToken.name)})`
                     : `<strong>${escapeHTML(state.spellName)}</strong>: the caster's own damage — ${escapeHTML(caster.name)}'s casting token couldn't be identified for sure; apply ${roll.total} by hand.`;
-                try { await roll.toMessage({ speaker, flavor, flags: { [MODULE_ID]: { kind: "caster-damage", castId: state.castId, ...(casterToken ? {} : { manual: true }) } } },
-                    secret ? { messageMode: "gm" } : {}); } catch (_) {}
-                if (!casterToken) state.casterDamageResult = { formula: roll.formula, total: roll.total, damage: null, manual: true };
+                let posted = null;
+                try { posted = await roll.toMessage({ speaker, flavor, flags: { [MODULE_ID]: { kind: "caster-damage", castId: state.castId, ...(casterToken ? {} : { manual: true }) } } },
+                    secret ? { messageMode: "gm" } : {}); } catch (_) { posted = null; }
+                if (!casterToken) {
+                    // (Astra's review of b825e62: the by-hand amount must reach a GM — the roll's message vetoed or failed: a plain GM whisper with the
+                    // same total, else a local warning; never rerolled or replayed.)
+                    if (!posted) {
+                        const text = `${state.spellName}: the caster's own damage — ${caster.name}'s casting token couldn't be identified for sure; apply ${roll.total} by hand.`;
+                        let whispered = null;
+                        try {
+                            const gms = (game.users?.contents ?? [...(game.users ?? [])]).filter(user => user.isGM).map(user => user.id);
+                            whispered = await ChatMessage.create({ speaker: { alias: state.spellName }, whisper: gms, content: `<p>${escapeHTML(text)}</p>`,
+                                flags: { [MODULE_ID]: { kind: "caster-damage", castId: state.castId, manual: true, total: roll.total } } });
+                        } catch (_) { whispered = null; }
+                        if (!whispered) try { ui.notifications?.warn?.(text, { permanent: true }); } catch (_) {}
+                    }
+                    state.casterDamageResult = { formula: roll.formula, total: roll.total, damage: null, manual: true };
+                }
                 else {
                     damageApplied = true;
                     const receipt = await applyDamageWithReceipt(caster, { damage: roll, token: casterToken, skipIWR: false, rollOptions: new Set() }, randomID());
