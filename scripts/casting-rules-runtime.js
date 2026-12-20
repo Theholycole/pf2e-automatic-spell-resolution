@@ -302,9 +302,27 @@ export function counters(degree, counterRank, targetRank) {
     return degree === 3 ? targetRank <= counterRank + 3 : degree === 2 ? targetRank <= counterRank + 1 : degree === 1 ? targetRank < counterRank : false;
 }
 
+// (2026-12-20, Astra's Spell review 8: each card's use is one use — a failed check too. Held while it runs, recorded on the card when it ran,
+// opened again only when it was refused before doing anything.)
+const ruleRunning = new Set(), ruleUsed = new Set();
+const REUSABLE = new Set(["residual"]);
 /** A casting-rule card's button. */
 export async function runCastingRule(message, button) {
     const data = message.getFlag(MODULE_ID, "castingRule");
+    if (data && !REUSABLE.has(data.rule)) {
+        if (data.used || ruleUsed.has(message.id)) throw new Error("This card was already used.");
+        if (ruleRunning.has(message.id)) throw new Error("This card is already being used.");
+        ruleRunning.add(message.id);
+        try {
+            const result = await runCastingRuleOnce(message, button, data);
+            ruleUsed.add(message.id);
+            await message.update({ [`flags.${MODULE_ID}.castingRule.used`]: true }).catch(() => null);
+            return result;
+        } finally { ruleRunning.delete(message.id); }
+    }
+    return runCastingRuleOnce(message, button, data);
+}
+async function runCastingRuleOnce(message, button, data) {
     const cast = game.messages.get(data?.castId ?? "");
     if (!data || !cast) throw new Error("The cast is gone.");
     if (data.rule === "steady") {
@@ -324,8 +342,14 @@ export async function runCastingRule(message, button) {
         return { kept, refunded: (await refundSlot(actor, spell, castRankOf(cast), name))?.status ?? null };
     }
     if (data.rule === "communal") {
-        const target = [...game.user.targets][0]?.actor;
+        const targetToken = [...game.user.targets][0];
+        const target = targetToken?.actor;
         if (!target) throw new Error("Target the creature to heal.");
+        if (cast.getFlag(MODULE_ID, "spellLost")) throw new Error("The heal was lost; Communal Healing doesn't apply.");
+        // ("another" creature: not the heal's own target.)
+        const healed = cast.getFlag(MODULE_ID, "castTargets") ?? [];
+        if (healed.length > 1) throw new Error("Communal Healing needs a Heal on a single creature.");
+        if (healed.some(uuid => uuid === target.uuid || uuid === targetToken.document?.uuid)) throw new Error(`${target.name} is the heal's own target; target another creature.`);
         // ("another willing living creature": not undead or a construct.)
         const traits = target.traits ?? new Set(target.system?.traits?.value ?? []);
         if (["undead", "construct"].some(trait => traits.has?.(trait) ?? [...traits].includes(trait))) throw new Error(`${target.name} isn't a living creature.`);
@@ -371,6 +395,9 @@ export async function runCastingRule(message, button) {
         const actor = await fromUuid(data.actorUuid);
         const entry = actor?.items.get(choice?.entryId ?? "");
         if (!choice || !entry) throw new Error("That counterspell is no longer available.");
+        // (The slot still there before anything is rolled.)
+        if (!choice.noSlot && entry.system?.prepared?.value === "spontaneous" && !(Number(entry.system?.slots?.[`slot${choice.rank}`]?.value ?? 0) > 0)) throw new Error(`${actor.name} has no rank ${choice.rank} slot left for the counterspell.`);
+        if (!choice.noSlot && entry.system?.prepared?.value === "prepared" && choice.slotIndex != null && entry.system?.slots?.[`slot${choice.rank}`]?.prepared?.[choice.slotIndex]?.expended) throw new Error(`${actor.name}'s prepared spell for the counterspell is already expended.`);
         // (The slot: "You lose your spell slot as if you had cast the triggering spell.")
         const spell = choice.spellId ? actor.items.get(choice.spellId) : null;
         // (Archmage's Counter: no slot; a Mythic Point spent for mythic proficiency.)

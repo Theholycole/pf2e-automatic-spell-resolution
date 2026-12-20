@@ -123,6 +123,37 @@ export async function castFromItem(item, index = 0, { host: hostOverride = null 
     const actor = item.actor;
     const cast = read?.casts?.[index];
     if (!cast || !actor) throw new Error(`${item?.name ?? "The item"} casts no such spell.`);
+    // (2026-12-20, Astra's Spell review 8: a cast with a frequency (once per day) charged once, whichever way it's cast — the item's own uses
+    // when it keeps them, else a record on the item for a day of world time, the GM told; one at a time; casts with no frequency unlimited.)
+    if (cast.frequency) return limitedItemCast(item, index, cast, () => castFromItemNow(item, index, { host: hostOverride }));
+    return castFromItemNow(item, index, { host: hostOverride });
+}
+const itemCastRunning = new Set(), itemCastSpent = new Map();
+async function limitedItemCast(item, index, cast, run) {
+    const key = `${item.uuid}:${index}`;
+    if (itemCastRunning.has(key)) throw new Error(`${item.name}: ${cast.name} is already being cast.`);
+    const frequency = item.system?.frequency;
+    const tracked = frequency && Number(frequency.max) > 0;
+    const now = Number(game.time?.worldTime ?? 0);
+    const last = item.flags?.[MODULE_ID]?.itemCastUsed?.[index] ?? itemCastSpent.get(key);
+    if (tracked && !(Number(frequency.value) > 0)) throw new Error(`${item.name} has no use of ${cast.name} left (${cast.frequency}).`);
+    if (!tracked && last != null && now - Number(last) < 86400) throw new Error(`${item.name}: ${cast.name} was already cast (${cast.frequency}); it can be cast again after a day of game time.`);
+    itemCastRunning.add(key);
+    try {
+        const result = await run();
+        if (tracked) await item.update({ "system.frequency.value": Number(frequency.value) - 1 });
+        else {
+            itemCastSpent.set(key, now);
+            await item.update?.({ [`flags.${MODULE_ID}.itemCastUsed.${index}`]: now })?.catch?.(() => null);
+            try { await ChatMessage.create({ whisper: gmIds(), content: `<p class="pf2e-auto-gm-reminder"><strong>${escapeHTML(item.name)}</strong> (GM): ${escapeHTML(cast.name)} was cast — its use (${escapeHTML(cast.frequency)}) is spent.</p>` }); } catch (_) {}
+        }
+        return result;
+    } finally { itemCastRunning.delete(key); }
+}
+async function castFromItemNow(item, index = 0, { host: hostOverride = null } = {}) {
+    const read = readItemCasts(item.toObject());
+    const actor = item.actor;
+    const cast = read?.casts?.[index];
     const spellSource = (await fromUuid(cast.uuid))?.toObject();
     if (!spellSource) throw new Error(`${cast.name} isn't in PF2e's compendium.`);
     const cantrip = (spellSource.system?.traits?.value ?? []).includes("cantrip");
