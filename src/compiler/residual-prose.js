@@ -81,7 +81,14 @@ function provedGeneratedSpeed(outcome, degree, proof, text) {
         && (outcome.modifiers ?? []).some(modifier => modifier.claimText === text);
 }
 
-export function analyzeResidualProse(outcome, {degree, inlinePersistentProof, generatedSpeedProof, narrativeNouns, persistentComponentIds = null} = {}) {
+// (2026-12-20, Moonlight Ray's wording check against PF2e 8.6.1: a row naming a damage type the spell's damage doesn't have — "double damage as
+// well as double fire damage" on a cold ray — isn't claimed by that damage; it stays for the GM.)
+const DAMAGE_TYPE_WORDS = ["acid", "bludgeoning", "cold", "electricity", "fire", "force", "mental", "piercing", "poison", "slashing", "sonic", "spirit", "vitality", "void"];
+// (The row's own formulas count too: "3d6[poison]" on Purple Worm Sting's success row.)
+const rowDamageTypes = outcome => [...JSON.stringify(outcome?.damage?.formulas ?? []).matchAll(/\[([a-z,]+)\]/g)].flatMap(match => match[1].split(","));
+const namesOtherDamageType = (text, damageTypes, outcome) => damageTypes?.length > 0
+    && DAMAGE_TYPE_WORDS.some(type => !damageTypes.includes(type) && !rowDamageTypes(outcome).includes(type) && new RegExp(`\\b${type} damage\\b`, "i").test(text.replace(/\b(?:weakness|resistance|immunity|immune)\b[^.;]*/gi, "")));
+export function analyzeResidualProse(outcome, {degree, inlinePersistentProof, generatedSpeedProof, narrativeNouns, persistentComponentIds = null, damageTypes = null} = {}) {
     const results = [];
     const inlinePersistentClaimed = provedInlinePersistentDamage(outcome, degree, inlinePersistentProof);
     for (const text of clauses(outcome?.rawText)) {
@@ -192,7 +199,7 @@ export function analyzeResidualProse(outcome, {degree, inlinePersistentProof, ge
             && /\bpersistent bleed damage\b/i.test(text);
         if (outcome?.damage?.mode !== "none" && (/\bdamage\b/i.test(text) || /@Damage\[/i.test(text))
             && (!inlinePersistentProse && !combinedDamage
-                || inlinePersistentClaimed && text === outcome.rawText) && !unpaidPersistent) compiled.push("damage");
+                || inlinePersistentClaimed && text === outcome.rawText) && !unpaidPersistent && !namesOtherDamageType(text, damageTypes, outcome)) compiled.push("damage");
         if (effects.length) compiled.push(...effects.map(effect => effect.whileCondition ? "linked-condition" : "condition"));
         if (nativeEffects.length) compiled.push("native-spell-effect");
         if (generatedSpeedClaimed) compiled.push('generated-speed-penalty');

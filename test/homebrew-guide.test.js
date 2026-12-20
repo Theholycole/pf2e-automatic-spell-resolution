@@ -358,11 +358,12 @@ test('guide 3e: a rider on the Strike result', async () => {
 });
 
 test('guide 3e: an Effect on you that changes the Strike', async () => {
-    const effect = await read('spell-effects/effect-force-fling.json');
+    const effect = await read('spell-effects/spell-effect-force-fling.json');
     const profile = {id: effect._id, name: effect.name, type: effect.type, sourceFile: 'spell-effects', automation: {ruleKeys: [...new Set(effect.system.rules.map(rule => rule.key))], requiresConfiguration: false, removesAfterRoll: false},
         mechanics: {rules: effect.system.rules, duration: effect.system.duration, start: effect.system.start}};
     const spell = await homebrew('rank-1/force-fling.json', {name: 'Echo Blade',
-        description: "<p>Make a melee Strike with a weapon you're holding, except that any physical damage the weapon would deal is force damage instead.</p><p>@UUID[Compendium.pf2e.spell-effects.Item.Effect: Force Fling]{Effect: Force Fling}</p>"});
+        // (The link names the Effect as PF2e 8.6.1 does, "Spell Effect: Force Fling".)
+        description: `<p>Make a melee Strike with a weapon you're holding, except that any physical damage the weapon would deal is force damage instead.</p><p>@UUID[Compendium.pf2e.spell-effects.Item.${effect.name}]{${effect.name}}</p>`});
     spell.system.requirements = '';
     const plan = compileAbility(spell, {nativeEffectCatalog: new Map([[profile.name, profile], [profile.id, profile]])});
     assert.equal(plan.resolution.kind, 'strike-effects');

@@ -17,7 +17,7 @@ async function catalogOf(...files) {
 }
 
 test('Strike spells with caster Effects: Force Fling and Inner Upheaval', async () => {
-    const fling = compileAbility(await read('spells/spells/rank-1/force-fling.json'), {nativeEffectCatalog: await catalogOf('effect-force-fling')});
+    const fling = compileAbility(await read('spells/spells/rank-1/force-fling.json'), {nativeEffectCatalog: await catalogOf('spell-effect-force-fling')});
     assert.equal(fling.resolution.kind, 'strike-effects');
     assert.equal(fling.automation.level, 'automatic');
     assert.equal(isExecutableStrikeEffectsPlan(fling), true);
@@ -44,9 +44,9 @@ test('Strike spells with caster Effects: result-dependent text and missing Effec
     assert.notEqual(compileAbility(await read('spells/spells/rank-1/force-fling.json')).resolution.kind, 'strike-effects'); // no catalog Effect
     const extra = await read('spells/spells/rank-1/force-fling.json');
     extra.system.description.value = extra.system.description.value.replace('(–6 with an agile weapon).', '(–6 with an agile weapon). Each creature in a 10-foot emanation must attempt a Reflex save.');
-    assert.notEqual(compileAbility(extra, {nativeEffectCatalog: await catalogOf('effect-force-fling')}).resolution.kind, 'strike-effects');
+    assert.notEqual(compileAbility(extra, {nativeEffectCatalog: await catalogOf('spell-effect-force-fling')}).resolution.kind, 'strike-effects');
     // A forged plan: an after-phase Effect alone.
-    const plan = compileAbility(await read('spells/spells/rank-1/force-fling.json'), {nativeEffectCatalog: await catalogOf('effect-force-fling')});
+    const plan = compileAbility(await read('spells/spells/rank-1/force-fling.json'), {nativeEffectCatalog: await catalogOf('spell-effect-force-fling')});
     plan.resolution.applications[0].phase = 'after';
     assert.equal(isExecutableStrikeEffectsPlan(plan), false);
 });

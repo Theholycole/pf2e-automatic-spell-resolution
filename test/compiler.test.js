@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -441,6 +442,10 @@ test("keeps rank-selected Effects guided when description mechanics remain", asy
     assert.equal(ironGut.automation.level, "guided");
     assert.ok(ironGut.automation.pendingCapabilities.includes("rank-variant:description-damage"));
 
+    assert.deepEqual(validateAbilityPlan(ironGut), []);
+    // (2026-12-20: PF2e 8.6.1 no longer has the Divine Vessel spell — only its two legacy Effects remain in spell-effects —, so its half of
+    // this check runs only against an older export that still has it.)
+    if (!existsSync(`${contentRoot}/rank-7/divine-vessel.json`)) return;
     const vesselCatalog = await effectCatalog(
         "spell-effect-divine-vessel.json",
         "spell-effect-divine-vessel-9th-level.json"
@@ -449,7 +454,6 @@ test("keeps rank-selected Effects guided when description mechanics remain", asy
     assert.equal(divineVessel.resolution.kind, "effect-variant");
     assert.equal(divineVessel.automation.level, "guided");
     assert.ok(divineVessel.automation.pendingCapabilities.includes("rank-variant:prerequisite-or-placement"));
-    assert.deepEqual(validateAbilityPlan(ironGut), []);
     assert.deepEqual(validateAbilityPlan(divineVessel), []);
 });
 

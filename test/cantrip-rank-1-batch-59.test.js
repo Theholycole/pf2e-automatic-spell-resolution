@@ -2237,7 +2237,10 @@ test('items (note-only before): Summon Instrument and Arms of Nature conjured, M
     const instrument = compile(await spell('cantrip/summon-instrument'));
     assert.deepEqual([instrument.resolution.kind, instrument.automation.level], ['conjured-item', 'automatic']);
     const inst = instrument.resolution.conjuredItem;
-    assert.deepEqual([conjuredAt(inst, 1).item.name, conjuredAt(inst, 5).item.name, inst.replacesPrevious, inst.seconds], ['Musical Instrument (Handheld)', 'Musical Instrument (Virtuoso handheld)', true, 3600]);
+    // (PF2e 8.6.1's text names them "handheld musical instrument" / "virtuoso handheld instrument" and its Effect's GrantItem rules hold the
+    // items; the runtime creates the item from its uuid, so the actor gets the equipment's own name — the label is the spell's wording.)
+    assert.deepEqual([conjuredAt(inst, 1).item.uuid, conjuredAt(inst, 5).item.uuid, inst.replacesPrevious, inst.seconds], ['Compendium.pf2e.equipment-srd.Item.MPv5Yx4w7scZGj2Y', 'Compendium.pf2e.equipment-srd.Item.3ld14dsn2RLu9owg', true, 3600]);
+    assert.deepEqual([conjuredAt(inst, 1).item.name, conjuredAt(inst, 5).item.name], ['handheld musical instrument', 'virtuoso handheld instrument']);
     const arms = compile(await spell('rank-1/arms-of-nature')).resolution.conjuredItem;
     assert.deepEqual([1, 3, 5, 7].map(rank => [conjuredAt(arms, rank).runes.potency, conjuredAt(arms, rank).runes.striking]), [[1, 0], [1, 1], [2, 1], [3, 2]]);
     assert.equal(arms.weapon.maxBulk, 2);

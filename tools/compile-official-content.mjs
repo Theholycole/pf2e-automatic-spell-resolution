@@ -13,6 +13,15 @@ const contentRoot = path.resolve(process.argv[2] ?? "/home/theholycole/Documents
 const outputDirectory = path.resolve(process.argv[3] ?? "reports");
 const spellRoot = path.join(contentRoot, "spells", "spells");
 const spellEffectRoot = path.join(contentRoot, "spell-effects");
+// (2026-12-20, Astra's Spell review test maintenance: the PF2e version actually read — the fixture export's provenance.json, else the
+// system's own system.json —, not a fixed "8.5.0".)
+async function contentVersion(root) {
+    for (const [file, key] of [["provenance.json", "pf2e"], ["system.json", "version"]]) {
+        try { const value = JSON.parse(await readFile(path.join(root, file), "utf8"))?.[key]; if (value) return String(value); } catch { /* next */ }
+    }
+    return "unknown";
+}
+const pf2eVersion = await contentVersion(contentRoot);
 
 async function jsonFiles(directory) {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -142,7 +151,7 @@ const executableDegreeSavePlans = plans.filter(isExecutableDegreeSavePlan);
 const report = {
     formatVersion: 6,
     compilerVersion: plans[0]?.compilerVersion ?? null,
-    compatibility: { foundry: "14", pf2e: "8.5.0" },
+    compatibility: { foundry: "14", pf2e: pf2eVersion },
     generatedAt: new Date().toISOString(),
     totals: {
         spells: plans.length,
@@ -238,7 +247,7 @@ await mkdir(outputDirectory, { recursive: true });
 await writeFile(path.join(outputDirectory, "official-spell-compiler-report.json"), `${JSON.stringify(report, null, 2)}\n`);
 
 const lines = [
-    "# Official PF2e 8.5.0 Spell Compiler Report",
+    `# Official PF2e ${pf2eVersion} Spell Compiler Report`,
     "",
     `Compiler version: ${report.compilerVersion}`,
     "",

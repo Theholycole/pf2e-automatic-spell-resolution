@@ -35,7 +35,7 @@ test('the rule refuses another named recipient, mixed recipients, an embedded ca
     // "Your eidolon gains Fast Healing": not the caster.
     assert.equal(enabled(await compileWithEffect('rank-2/lifelink-surge.json', 'spell-effect-lifelink-surge.json')), false);
     // Target plus "you gain the Dragon's Protection reaction".
-    assert.equal(enabled(await compileWithEffect('rank-5/divine-dragons-watch.json', 'spell-effects-divine-dragons-watch.json')), false);
+    assert.equal(enabled(await compileWithEffect('rank-5/divine-dragons-watch.json', 'spell-effect-divine-dragons-watch.json')), false);
     // "You cast Ignition as part of casting flaming fusillade."
     assert.equal(enabled(await compileWithEffect('rank-6/flaming-fusillade.json', 'spell-effect-flaming-fusillade.json')), false);
     // (Sweet Dream is enabled since batch 133: its "falls Unconscious" sentence is PF2e's condition applied with the Effect, and waking

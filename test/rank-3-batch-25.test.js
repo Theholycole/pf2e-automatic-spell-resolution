@@ -33,5 +33,9 @@ test('Moonlight Ray: 5d6 silver cold; unholy targets an extra 5d6 spirit (+2d6 a
     assert.deepEqual(plan.resolution.reminders.map(reminder => [reminder.kind, reminder.target]), [['counteract-along-path', 'darkness']]);
     assert.equal(plan.resolution.outcomes.criticalSuccess.damage.multiplier, 2);
     // A critical row naming another damage type isn't read as the doubled extra damage.
-    assert.equal(inspectSavePlan(compile(withText(await spell('rank-3/moonlight-ray'), html => html.replace('as well as double spirit damage', 'as well as double fire damage')))).supported, false);
+    // (PF2e 8.6.1's critical row is plain "The target takes double damage." — the mutation adds the other type there; checked to change the text.)
+    const original = await spell('rank-3/moonlight-ray');
+    const mutated = withText(original, html => html.replace('The target takes double damage.', 'The target takes double damage as well as double fire damage.'));
+    assert.notEqual(JSON.stringify(mutated), JSON.stringify(original));
+    assert.equal(inspectSavePlan(compile(mutated)).supported, false);
 });

@@ -72,7 +72,12 @@ test('spell attack with a persistent entry and a chosen damage type (Gouging Cla
 
 test('spell attack with two damage entries: the critical hit\'s AC penalty lasts with its persistent spirit damage (Warshard Shot)', async () => {
     // (Was blocked until rank 5 batch 5: the row's rule is now a note Effect carrying the penalty, removed with the persistent damage.)
-    const plan = compileAbility(await fixture('rank-5/warshard-shot.json'));
+    // (PF2e 8.6.1's critical row links "Spell Effect: Warshard Shot": compiled with that Effect known, as live; unknown, the link blocks.)
+    const effect = JSON.parse(await readFile(new URL('../.cache/pf2e-test-fixtures/spell-effects/spell-effect-warshard-shot.json', import.meta.url), 'utf8'));
+    const rules = effect.system.rules;
+    const profile = {id: effect._id, name: effect.name, type: effect.type, automation: {ruleKeys: [...new Set(rules.map(r => r.key))], requiresConfiguration: rules.some(r => r.key === 'ChoiceSet'), removesAfterRoll: rules.some(r => r.removeAfterRoll != null)},
+        mechanics: {rules, duration: effect.system.duration ?? null, start: effect.system.start ?? null}};
+    const plan = compileAbility(await fixture('rank-5/warshard-shot.json'), {nativeEffectCatalog: new Map([[effect.name, profile], [effect._id, profile]])});
     assert.equal(inspectSavePlan(plan).supported, true);
     assert.deepEqual(plan.resolution.outcomes.criticalSuccess.noteEffects.map(note => [note.whilePersistent, note.rules]),
         [['spirit', [{key: 'FlatModifier', selector: 'ac', type: 'status', value: -1}]]]);

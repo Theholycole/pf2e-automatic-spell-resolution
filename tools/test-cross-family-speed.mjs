@@ -6,6 +6,9 @@ import path from 'node:path';
 import {compileAbility} from '../src/compiler/index.js';
 import {inspectSavePlan,isExecutableLingeringPlan,isExecutableStoredTriggerPlan} from '../scripts/basic-save-core.js';
 const [contentRoot,reportPath,baselinePath]=process.argv.slice(2);
+// (2026-12-20: `node --test` finds this CLI by its name and runs it with no arguments; under the test runner that's a skip, not a failure.
+// Run by hand it still requires all three.)
+if((!contentRoot||!reportPath||!baselinePath)&&process.env.NODE_TEST_CONTEXT){console.log('# skip: a CLI check, run by hand with its three arguments (docs/module-runtime.md)');process.exit(0);}
 if(!contentRoot||!reportPath||!baselinePath)throw Error('Pass official fixture root, compiled report, and pre-batch snapshot.');
 const audit=JSON.parse(await readFile('reports/phase-spell-batches/speed-cross-family-audit.json','utf8'));
 const report=JSON.parse(await readFile(reportPath,'utf8'));

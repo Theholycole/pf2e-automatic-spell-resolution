@@ -9,7 +9,7 @@ const base = new URL('../.cache/pf2e-test-fixtures/', import.meta.url);
 const spell = async path => JSON.parse(await readFile(new URL(`spells/spells/${path}.json`, base), 'utf8'));
 
 test('Corpse Bloom: three separate bursts, turn-start and a once-per-round enter, damage scaled by the table', async () => {
-    const plan = compileAbility(await spell('rank-1/corpse-bloom'));
+    const plan = compileAbility(await spell('rank-3/corpse-bloom'));
     assert.equal(isExecutableLingeringPlan(plan), true, JSON.stringify(inspectSavePlan(lingeringExposurePlan(plan)).blockers));
     const lingering = plan.resolution.lingering;
     assert.deepEqual([lingering.events, lingering.initial, lingering.oncePerRound, lingering.enterOncePerRound, lingering.areaCount, lingering.separateAreas],
@@ -18,13 +18,13 @@ test('Corpse Bloom: three separate bursts, turn-start and a once-per-round enter
     assert.deepEqual(['success', 'failure', 'criticalFailure'].map(degree => exposure.resolution.outcomes[degree].effects.map(effect => `${effect.slug} ${effect.value}`).join()),
         ['sickened 1', 'sickened 1', 'sickened 2']);
     // A count paragraph that doesn't match the item's area, or an unread one, blocks the spell.
-    const wrong = await spell('rank-1/corpse-bloom');
+    const wrong = await spell('rank-3/corpse-bloom');
     wrong.system.description.value = wrong.system.description.value.replace('three 5-foot bursts', 'three 10-foot bursts');
     const wrongPlan = compileAbility(wrong);
     assert.equal(isExecutableLingeringPlan(wrongPlan), false);
     assert.ok(wrongPlan.automation.pendingCapabilities.includes('area-paragraph'));
     // Another noun than the areas' own ("a wall") isn't a trigger.
-    const other = await spell('rank-1/corpse-bloom');
+    const other = await spell('rank-3/corpse-bloom');
     other.system.description.value = other.system.description.value.replace('enters a cluster', 'enters a wall');
     assert.equal(isExecutableLingeringPlan(compileAbility(other)), false);
 });

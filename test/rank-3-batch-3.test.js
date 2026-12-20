@@ -41,10 +41,11 @@ test('Personal Blizzard: the rows, the lingering failure and the flat heightenin
 test('Personal Blizzard: changed rules are not read', async () => {
     const source = await spell('rank-3/personal-blizzard');
     for (const [from, to] of [['damage, and the spell ends.', 'damage and is Dazzled, and the spell ends.'], ['The persistent damage automatically ends when the spell ends.', 'The persistent damage lasts.'],
-        ['increase to 2d6.', 'increase to 2d6 and it is Slowed 1.'], ['increase by 1 (2 on a critical failure)', 'increase by 1d6 (2d6 on a critical failure)']]) {
+        ['are 2d6.', 'are 2d6 and it is Slowed 1.'], ['increase by 1 (2 on a critical failure)', 'increase by 1d6 (2d6 on a critical failure)']]) {
         const plan = compile(withText(source, html => { assert.ok(html.includes(from), from); return html.replace(from, to); }));
         assert.notEqual(plan.resolution.kind, 'sustained-save-damage', from);
     }
-    const plan = compile(withText(source, html => html.replace('increase to 2d6.', 'increase to 3d6.')));
+    // (PF2e 8.6.1: "As failure, but both the cold damage and the persistent cold damage are 2d6.")
+    const plan = compile(withText(source, html => html.replace('are 2d6.', 'are 3d6.')));
     assert.equal(plan.resolution.sustainedSaveDamage.criticalFailure.formula, '3d6');
 });

@@ -2130,7 +2130,8 @@ function addResidualProseAnalysis(plan) {
         inlinePersistentProof: plan.compilerEvidence?.inlinePersistentDamage,
         generatedSpeedProof: plan.compilerEvidence?.generatedSpeedPenalties,
         narrativeNouns: plan.compilerEvidence?.narrativeNouns,
-        persistentComponentIds: (plan.resolution.sharedDamage?.components ?? []).filter(component => component.category === "persistent" || component.type === "bleed").map(component => component.id)
+        persistentComponentIds: (plan.resolution.sharedDamage?.components ?? []).filter(component => component.category === "persistent" || component.type === "bleed").map(component => component.id),
+        damageTypes: (plan.resolution.sharedDamage?.components ?? []).map(component => component.type).filter(Boolean)
     });
     let objectSettled = false;
     for (const degree of DEGREES) {

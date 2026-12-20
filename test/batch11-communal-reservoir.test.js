@@ -1,15 +1,22 @@
 // 2026-12-20, Astra's batch-11 review: Communal Healing heals exactly one living creature (the shared reading), and a Spell Reservoir
 // spell is stored only when the weapon's record and its card's link read back.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 
 const gm = { id: 'gm', active: true, isGM: true, targets: new Set() };
 const users = Object.assign([gm], { get: id => (id === 'gm' ? gm : null), contents: [gm], activeGM: gm, filter: f => [gm].filter(f) });
-globalThis.game = { user: gm, users, messages: new Map(), time: { worldTime: 0 } };
-globalThis.canvas = { grid: { size: 100 }, dimensions: { distance: 5 } };
-globalThis.ChatMessage = { create: async m => m, getSpeaker() {} };
-globalThis.foundry = { utils: { randomID: () => 'stored1', deepClone: structuredClone, setProperty() {} } };
-globalThis.CONFIG = { queries: {} };
+// (Its own Foundry doubles, put back before each test: the full suite runs files in one process, and another file's doubles would
+// otherwise replace these between this file's load and its tests.)
+const doubles = {
+  game: { user: gm, users, messages: new Map(), time: { worldTime: 0 } },
+  canvas: { grid: { size: 100 }, dimensions: { distance: 5 } },
+  ChatMessage: { create: async m => m, getSpeaker() {} },
+  foundry: { utils: { randomID: () => 'stored1', deepClone: structuredClone, setProperty() {} } },
+  CONFIG: { queries: {} }
+};
+const install = () => Object.assign(globalThis, doubles);
+install();
+beforeEach(install);
 const writable = (target) => async function (data) {
   for (const [key, value] of Object.entries(data)) {
     const parts = key.split('.'); const last = parts.pop(); const at = parts.reduce((o, k) => (o[k] ??= {}), target ?? this);
