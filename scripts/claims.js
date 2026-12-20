@@ -46,8 +46,10 @@ export async function settleClaim({ uuid, doc: given = null, key, op, token = nu
         };
         if (op === "reset") {
             if (!userOf(userId)?.isGM) return { ok: false, why: "only a GM resets it" };
+            // (Batch 12: the memory goes only once the reset is read back — a failed reset keeps refusing.)
+            if (!(await write(null))) return { ok: false, why: "unsaved" };
             memory.delete(at);
-            return (await write(null)) ? { ok: true } : { ok: false, why: "unsaved" };
+            return { ok: true };
         }
         if (op === "claim") {
             if (held?.status === "done") return { ok: false, why: "done" };

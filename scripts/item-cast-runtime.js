@@ -281,6 +281,9 @@ function reservoirs(actor) {
     return found;
 }
 const stored = (actor, weapon) => actor.getFlag(MODULE_ID, `spellReservoir.${weapon.id}`) ?? null;
+// (Batch 12: orphans a failed store couldn't take back — flagged on the weapon's record, and remembered here in case that write failed too.)
+const QUARANTINE = new Set();
+const quarantined = (held) => Boolean(held?.quarantined) || QUARANTINE.has(held?.storedId);
 
 /** A spell cast by a creature with an empty Spell Reservoir weapon, when it fits: the card to store it. */
 export async function reservoirOnCast(message) {
@@ -330,6 +333,7 @@ const onWeapon = (actor, weapon, work) => perWeapon(`${actor.uuid}:${weapon.id}`
 async function releaseNow(actor, weapon, { targets = [], degree = null, dc = null, attack = null, storedId = undefined, storedName = undefined, storedRank = undefined } = {}) {
     const held = stored(actor, weapon);
     if (!held) throw new Error(`${weapon.name} holds no spell.`);
+    if (quarantined(held)) throw new Error(`${weapon.name}'s spell wasn't stored properly and can't be released; the GM clears it with Safe Release.`);
     if ((storedId !== undefined && (held.storedId ?? null) !== storedId) || (storedName !== undefined && (held.name !== storedName || Number(held.rank) !== Number(storedRank)))) throw new Error(`${weapon.name} holds a different spell now than when this card was posted.`);
     const tokens = (targets ?? []).map(target => target?.object ?? target?.document?.object ?? target).filter(Boolean);
     if (tokens.length && typeof canvas?.tokens?.setTargets === "function") canvas.tokens.setTargets(tokens.map(token => token.id ?? token.document?.id).filter(Boolean));
@@ -381,8 +385,11 @@ async function expendNow(actor, weapon, storedId) {
     const held = stored(actor, weapon);
     if (!held) throw new Error(`${weapon?.name ?? "The weapon"} holds no spell.`);
     // (A storage card for a spell since replaced: refused, the new spell untouched.)
-    if (storedId !== undefined && (held.storedId ?? null) !== storedId) throw new Error(`${weapon.name} holds a different spell now than this card stored; nothing was expended.`);
+    // (A quarantined orphan: the GM may clear it from any of the weapon's cards.)
+    const orphan = quarantined(held) && game.user?.isGM;
+    if (!orphan && storedId !== undefined && (held.storedId ?? null) !== storedId) throw new Error(`${weapon.name} holds a different spell now than this card stored; nothing was expended.`);
     if (!(await emptyWeapon(actor, weapon, held, "expended"))) throw new Error(`${weapon.name}'s stored spell couldn't be cleared; nothing was expended.`);
+    QUARANTINE.delete(held.storedId);
     await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>Spell Reservoir</strong> (Safe Release): ${escapeHTML(held.name)} is expended harmlessly; ${escapeHTML(weapon.name)} can hold a new spell.</p>` });
     return { expended: held.name };
 }
@@ -403,7 +410,16 @@ export async function runReservoirButton(message, action) {
         if (stored(actor, weapon)?.storedId !== storedId) throw new Error(`${data.spell.name} couldn't be stored in ${weapon.name}; the spell isn't lost.`);
         await message.update?.({ [`flags.${MODULE_ID}.reservoir.storedId`]: storedId })?.catch?.(() => null);
         if ((game.messages.get(message.id) ?? message).flags?.[MODULE_ID]?.reservoir?.storedId !== storedId) {
-            await actor.unsetFlag(MODULE_ID, `spellReservoir.${weapon.id}`).catch(() => null);
+            // (Batch 12: the rollback read back — this storedId only, a newer replacement kept. Not removed: quarantined, so it can't be
+            // released, and the GM told to clear it.)
+            if (stored(actor, weapon)?.storedId === storedId) await actor.unsetFlag(MODULE_ID, `spellReservoir.${weapon.id}`).catch(() => null);
+            const left = stored(actor, weapon);
+            if (left?.storedId === storedId) {
+                QUARANTINE.add(storedId);
+                await actor.setFlag(MODULE_ID, `spellReservoir.${weapon.id}.quarantined`, true).catch(() => null);
+                await ChatMessage.create({ whisper: gmIds(), content: `<p class="pf2e-auto-gm-reminder"><strong>Spell Reservoir</strong> (GM): ${escapeHTML(data.spell.name)} was written into ${escapeHTML(weapon.name)} but couldn't be recorded or taken back out. It can't be released; the cast wasn't lost. Clear it with Safe Release, or remove it from ${escapeHTML(actor.name)}'s flags.</p>` }).catch(() => null);
+                throw new Error(`This card couldn't record ${data.spell.name} stored, and it couldn't be taken back out of ${weapon.name}: it's held there unusable until the GM clears it. The spell isn't lost.`);
+            }
             throw new Error(`This card couldn't record ${data.spell.name} stored; nothing was stored and the spell isn't lost.`);
         }
         const cast = game.messages.get(data.castId);

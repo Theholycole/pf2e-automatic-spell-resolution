@@ -1265,6 +1265,8 @@ async function applyBacklash(state) {
     return { status: "backlash", hit };
 }
 
+// What the players' copy of a GM-only save card may hold (#updateMirror): renderCard's fields, an owner's rollSave's, and the spell's lookup.
+export const MIRROR_FIELDS = Object.freeze(["spellName", "status", "castId", "castRank", "dc", "saveStatistic", "saveIsBasic", "saveChoice", "outcomes", "damage", "dataNotes", "reminders", "lost", "bolster", "traitVariant", "targetUpgrade", "shapeHone", "attackAdjustment", "attackBonus", "attackDefense", "attackNumber", "sharedMultipleAttackPenalty", "overlayIds", "shapeMessageId", "sourceMessageId", "sourceActorUuid", "sourceItemUuid", "originalSpellSource", "recoverySource", "areaFall", "gmOnly"]);
 function stateFromCard(card) {
     return clone(card?.getFlag(MODULE_ID, "basicSaveState") ?? card?.flags?.[MODULE_ID]?.basicSaveState ?? card?.flags?.[MODULE_ID]?.basicSaveMirror ?? null);
 }
@@ -5956,11 +5958,12 @@ export class BasicSaveRuntime {
             state.mirrorId = mirror.id;
             await card.update({ [`flags.${MODULE_ID}.basicSaveState.mirrorId`]: mirror.id });
         }
-        const view = clone(state);
+        // (Batch 12, Astra's standards 2: the players' copy carries only what its rendering and an owner's roll read — a projection, not the
+        // GM's state minus some fields — so GM-only state added later never reaches it.)
+        const view = Object.fromEntries(MIRROR_FIELDS.filter(key => state[key] !== undefined).map(key => [key, clone(state[key])]));
         view.targets = clone(shown);
         view.messageId = mirror.id;
         view.mirrorOf = card.id;
-        delete view.reviewRequired;
         await mirror.update({ content: renderCard(view), whisper, [`flags.${MODULE_ID}.basicSaveMirror`]: view });
     }
 
