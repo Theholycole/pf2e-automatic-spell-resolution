@@ -1,7 +1,7 @@
 // A streak kept alive by critical hits (Winning Streak): "… It gains the {Quickened} condition for 1 round. If the target or one of their allies within 20 feet gets
 // a critical success on an attack roll against a significant foe, whoever got the critical success becomes quickened if they weren't already, and the
 // duration of the winning streak is extended by another round. Creatures quickened by the spell can use the extra action to Strike, Step, or Stride. If a
-// full round passes without the target or one their allies critically succeeding on an attack roll against a significant foe, the winning streak breaks and
+// full round passes without the target or one (?:of )?their allies critically succeeding on an attack roll against a significant foe, the winning streak breaks and
 // the spell ends.": Quickened (held by an Effect for the streak, its extra action limited) on the target; the GM's control when the targeted creature (the
 // target or an ally within the distance) critically hits a significant foe — it's quickened too, and the streak goes on; a full round without one ends it.
 import { htmlToPlainText } from "./description-parser.js";
@@ -10,7 +10,7 @@ const C = String.raw`@UUID\[(Compendium\.pf2e\.conditionitems\.Item\.[A-Za-z0-9]
 const GAINS = new RegExp(String.raw`^It gains the ${C} condition for 1 round\.$`);
 const SPREAD = /^If the target or one of their allies within (\d+) feet gets a critical success on an attack roll against a significant foe, whoever got the critical success becomes quickened if they weren't already, and the duration of the [a-z ]+ is extended by another round\.$/;
 const LIMIT = /^Creatures quickened by the spell can use the extra action to (Strike, Step, or Stride)\.$/;
-const BREAKS = /^If a full round passes without the target or one their allies critically succeeding on an attack roll against a significant foe, the [a-z ]+ breaks and the spell ends\.$/;
+const BREAKS = /^If a full round passes without the target or one (?:of )?their allies critically succeeding on an attack roll against a significant foe, the [a-z ]+ breaks and the spell ends\.$/;
 
 /** {winningStreak, claimed} or null. */
 export function compileWinningStreak(adapted) {

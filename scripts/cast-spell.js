@@ -50,7 +50,11 @@ export function spellFromSource(source, actor) {
     if (own.spellcasting || !actor?.spellcasting) return own;
     const traditions = new Set(source?.system?.traits?.traditions ?? []);
     const entries = [...actor.spellcasting].filter(entry => entry.isOfType?.("spellcastingEntry"));
-    const entry = entries.find(candidate => traditions.has(candidate.tradition)) ?? entries[0];
+    // (2026-12-20, Astra's Spell review 11: as PF2e casts a consumable — the eligible entry of its traditions with the highest DC; the first
+    // entry only when none is of its traditions.)
+    const dcOf = entry => Number(entry.statistic?.dc?.value ?? entry.system?.spelldc?.dc ?? 0) || 0;
+    const eligible = entries.filter(candidate => traditions.has(candidate.tradition));
+    const entry = (eligible.length ? eligible.reduce((best, each) => (dcOf(each) > dcOf(best) ? each : best)) : null) ?? entries[0];
     if (!entry) return own;
     return new CONFIG.Item.documentClass(foundry.utils.mergeObject(foundry.utils.deepClone(source), { "system.location.value": entry.id }, { inplace: false }), { parent: actor });
 }
