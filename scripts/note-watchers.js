@@ -5,6 +5,7 @@
 //   sharp — "Whenever an enemy takes piercing or slashing damage, they also take 2d6 persistent bleed damage".
 
 import { MODULE_ID, activeGM, escapeHTML } from "./runtime-utils.js";
+import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
 
 const optionsOf = actor => { try { return new Set(actor?.getRollOptions?.(["all"]) ?? []); } catch (_) { return new Set(); } };
 
@@ -13,7 +14,7 @@ async function damage(actor, formula, type, label) {
     const roll = await new DamageRoll(`${formula}[${type}]`).evaluate();
     await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(label)}</strong>` }).catch(() => null);
     const token = actor.getActiveTokens?.(true, true)?.[0];
-    await actor.applyDamage({ damage: roll, token, rollOptions: new Set([`${MODULE_ID}:note-watch`]) });
+    await applyDamageKeepingHidden(actor, { damage: roll, token, rollOptions: new Set([`${MODULE_ID}:note-watch`]) });
     return roll.total;
 }
 

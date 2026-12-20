@@ -10,6 +10,7 @@
 import { shapeEffect, riderChoice, startShapeCard, tokensWithin, timedConditions, timedTempHp, castTargetActors, castGrants, shapeSpellFacts, shapeTerrain, postTerrainCard, tokenInRegion } from "./spellshape-runtime.js";
 import { forcedMove } from "./forced-movement.js";
 import { MODULE_ID, activeGM, core, escapeHTML, say } from "./runtime-utils.js";
+import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
 
 const gmWhisper = text => ChatMessage.create({ whisper: game.users.filter(user => user.isGM).map(user => user.id), content: `<p class="pf2e-auto-gm-reminder">${text}</p>` }).catch(() => null);
 const PLAIN = "The creature is unaffected.";
@@ -471,7 +472,7 @@ export async function catalystOnDamage(message) {
             const DamageRoll = CONFIG.Dice.rolls.find(cls => cls.name === "DamageRoll");
             const roll = await new DamageRoll(`{${data.formula}[${data.damageType}]}`).evaluate();
             await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: victim }), flavor: `<strong>${escapeHTML(data.name)}</strong>: the shroud shatters on ${escapeHTML(attacker.name)}` }).catch(() => null);
-            await attacker.applyDamage({ damage: roll, token: tokenOf(attacker) ?? undefined }).catch(() => null);
+            await applyDamageKeepingHidden(attacker, { damage: roll, token: tokenOf(attacker) ?? undefined }).catch(() => null);
             await raiseCondition(attacker, data.condition.slug, data.condition.value);
             done.push(`${data.name}: ${attacker.name} ${roll.total} ${data.damageType}, ${data.condition.slug}`);
         }

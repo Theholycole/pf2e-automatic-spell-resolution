@@ -9,7 +9,7 @@ import { prepareSickenedRecovery,assertSickenedRecovery,finalizeSickenedRecovery
 import { assertRecurringSave, finalizeRecurringSave, recurringControls, recurringObligation } from './recurring-save-recovery.js';
 import { heightenedPlanAt, isExecutableLingeringPlan, validateActorTarget, lingeringExposurePlan, moveSaveExposurePlan } from './basic-save-core.js';
 import { tokenDistance } from './token-distance.js';
-import { applyDamageWithReceipt } from './native-damage-receipt.js';
+import { applyDamageWithReceipt, applyDamageKeepingHidden } from './native-damage-receipt.js';
 import { isDying, recoverFromDying } from './dying-recovery.js';
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from './native-outcome-effects.js';
 import { violentLightEffectMatches } from '../src/compiler/violent-light.js';
@@ -1335,7 +1335,7 @@ export class OngoingFamilies {
             const roll = await new DamageRoll(`{${record.sunAura.fire.damage}[${record.sunAura.fire.type}]}`).evaluate();
             // (PF2e decides what vitality does to it: nothing to a living creature.)
             const before = Number(actor.hitPoints?.value ?? 0);
-            await actor.applyDamage({ damage: roll, token, item: (await castSpellFromUuid(record)) ?? undefined });
+            await applyDamageKeepingHidden(actor, { damage: roll, token, item: (await castSpellFromUuid(record)) ?? undefined });
             applied.push({ castId: record.castId, damage: before - Number(actor.hitPoints?.value ?? 0) });
             try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: await fromUuid(record.sourceActorUuid) }), content: `<p><strong>${escapeHTML(record.name)}</strong>: ${escapeHTML(actor.name)} lost Hit Points to fire damage in the aura and takes ${record.sunAura.fire.damage} ${record.sunAura.fire.type} damage.</p>` }); } catch (_) {}
         }
@@ -1554,7 +1554,7 @@ export class OngoingFamilies {
             const roll = await new DamageRoll(turnEffect.damage.formula).evaluate();
             const token = member.tokenUuid ? await fromUuid(member.tokenUuid) : null;
             try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: await fromUuid(record.sourceActorUuid) }), flavor: `<strong>${escapeHTML(record.name)}</strong>: ${escapeHTML(actor.name)} starts its turn in the aura` }); } catch (_) {}
-            await actor.applyDamage({ damage: roll, token: token?.object ?? token ?? undefined, item: (await castSpellFromUuid(record)) ?? undefined });
+            await applyDamageKeepingHidden(actor, { damage: roll, token: token?.object ?? token ?? undefined, item: (await castSpellFromUuid(record)) ?? undefined });
             return { status: "applied", damage: roll.total };
         }
         // A condition until the end of this turn (Quicken Time's Quickened), replacing this cast's earlier one.

@@ -1240,9 +1240,31 @@ export function targetHiddenNow(target) {
 /** A roll naming a card's target: the GMs' when that target is hidden (Astra's batch on 2431ec7). */
 const targetRollMode = target => targetHiddenNow(target) ? { messageMode: "gm" } : {};
 
-async function postSplitSummary(state, caster, entries, render) {
-    const casterToken = caster?.getActiveTokens?.(true, true)?.[0] ?? null;
-    const speaker = tokenHidden(casterToken) ? { alias: state.spellName } : ChatMessage.getSpeaker({ actor: caster, ...(casterToken ? { token: casterToken } : {}) });
+/**
+ * The token that cast this card's spell — the one recorded when the card opened, the cast message's own, or a token actor's own token —, checked
+ * to be the caster's; else the caster's only token on the scene. Null when there's none or it's ambiguous: never the first of several twins.
+ * (Astra's batch on ae452c4: Massacre's backlash and its summary took the caster's first active token, a visible twin of a hidden caster.)
+ */
+export async function castTokenOf(state, caster) {
+    if (!caster) return null;
+    const docOf = token => token?.document ?? token ?? null;
+    const belongs = token => {
+        const doc = docOf(token), owner = doc?.actor;
+        return !!doc && (owner === caster || (!!owner?.uuid && owner.uuid === caster.uuid) || (doc.actorLink === true && !!caster.id && doc.actorId === caster.id));
+    };
+    const known = [
+        async () => state?.sourceTokenUuid ? await fromUuid(state.sourceTokenUuid).catch(() => null) : null,
+        async () => state?.sourceMessageId ? game.messages?.get?.(state.sourceMessageId)?.token ?? null : null,
+        async () => caster.token ?? null
+    ];
+    for (const read of known) { const doc = docOf(await read()); if (doc && belongs(doc)) return doc; }
+    const active = (caster.getActiveTokens?.(true, true) ?? []).map(docOf).filter(belongs);
+    return active.length === 1 ? active[0] : null;
+}
+
+async function postSplitSummary(state, caster, entries, render, casterToken) {
+    // (No caster token known for sure — none, or several —: the public summary doesn't speak as the caster.)
+    const speaker = !casterToken || tokenHidden(casterToken) ? { alias: state.spellName } : ChatMessage.getSpeaker({ actor: caster, token: casterToken });
     const shown = entries.filter(entry => !entry.hidden), hidden = entries.filter(entry => entry.hidden);
     if (shown.length) try { await ChatMessage.create({ speaker, content: render(shown) }); } catch (_) {}
     if (hidden.length) try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: caster }), whisper: gmUserIds(), content: `${render(hidden)}<p><em>(GMs only: hidden creatures.)</em></p>` }); } catch (_) {}
@@ -1266,7 +1288,7 @@ export async function applyAreaFall(state) {
         }
         fell.push({ name: document.name || actor.name, hidden: tokenHidden(document), feet: elevation, amount });
     }
-    await postSplitSummary(state, caster, fell, list => `<p><strong>${escapeHTML(state.spellName)}</strong>: ${list.map(entry => `${escapeHTML(entry.name)} falls ${entry.feet} feet (${entry.amount} ${escapeHTML(state.areaFall.type)})`).join("; ")}.</p>`);
+    await postSplitSummary(state, caster, fell, list => `<p><strong>${escapeHTML(state.spellName)}</strong>: ${list.map(entry => `${escapeHTML(entry.name)} falls ${entry.feet} feet (${entry.amount} ${escapeHTML(state.areaFall.type)})`).join("; ")}.</p>`, await castTokenOf(state, caster));
     return { status: "fallen", fell };
 }
 
@@ -1286,8 +1308,16 @@ export async function applyBacklash(state) {
         hit.push({ name: document?.name || actor.name, hidden: tokenHidden(document), amount: roll.total });
     };
     for (const { actor, token } of entries) if (actor && actor.modeOfBeing === "living" && !isDead(actor)) await deal(actor, token, state.backlash.formula);
-    if (caster) await deal(caster, caster.getActiveTokens?.()[0]?.document ?? null, state.backlash.caster);
-    await postSplitSummary(state, caster, hit, list => `<p><strong>${escapeHTML(state.spellName)}</strong> killed no one: it turns back — ${list.map(entry => `${escapeHTML(entry.name)} ${entry.amount}`).join(", ")}.</p>`);
+    // (The caster's share through the token that cast: none known for sure — off the scene, or several twins — and it's rolled for the GMs to
+    // apply, never dealt through a guessed token; PF2e's damage message needs the token.)
+    const casterToken = caster ? await castTokenOf(state, caster) : null;
+    if (caster && casterToken) await deal(caster, casterToken, state.backlash.caster);
+    else if (caster) {
+        const roll = await new DamageRoll(state.backlash.caster).evaluate();
+        hit.push({ name: caster.name, hidden: true, amount: roll.total, manual: true });
+    }
+    await postSplitSummary(state, caster, hit, list => `<p><strong>${escapeHTML(state.spellName)}</strong> killed no one: it turns back — ${list.map(entry => `${escapeHTML(entry.name)} ${entry.amount}`).join(", ")}.</p>${list.some(entry => entry.manual)
+        ? `<p>The caster's token couldn't be identified for sure (none on the scene, or more than one): apply the caster's ${list.filter(entry => entry.manual).map(entry => entry.amount).join(", ")} by hand.</p>` : ""}`, casterToken);
     return { status: "backlash", hit };
 }
 
@@ -2531,6 +2561,8 @@ export class BasicSaveRuntime {
             messageId: null,
             // (The cast's message — its template is a burst's centre for a push — and a push's own origin token when it isn't the caster's: Vexing Tempest's familiar.)
             ...(options.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
+            // (The token that cast, recorded once: Massacre's backlash and the summaries speak through it, never a twin.)
+            ...await (async () => { const token = await castTokenOf({ sourceMessageId: options.sourceMessageId ?? null }, sourceActor).catch(() => null); return token?.uuid ? { sourceTokenUuid: token.uuid } : {}; })(),
             ...(!options.sourceMessageId && options.shapeMessageId ? { shapeMessageId: options.shapeMessageId } : {}),
             ...(options.forcedOrigin ? { forcedOrigin: options.forcedOrigin } : {}), ...(options.forcedPoint ? { forcedPoint: options.forcedPoint } : {}),
             spellAreaType: spell?.system?.area?.type ?? null,

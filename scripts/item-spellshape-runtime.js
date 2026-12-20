@@ -8,7 +8,7 @@
 import { readItemSpellshape } from "../src/compiler/item-spellshape.js";
 import { readSpellshapeFeat } from "../src/compiler/spellshape-readers.js";
 import { riderChoice, timedConditions, shapeEffect, timedTempHp, castTargetActors, shapeDC, startShapeCard, pendingShapeEffect, shapeSpellFacts, tokensWithin } from "./spellshape-runtime.js";
-import { applyDamageWithReceipt } from "./native-damage-receipt.js";
+import { applyDamageWithReceipt, applyDamageKeepingHidden } from "./native-damage-receipt.js";
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from "./native-outcome-effects.js";
 import { tokenDistance, tokenDocumentDistance } from "./token-distance.js";
 import { DEGREES, MODULE_ID, activeGM, allied, core, escapeHTML, gmIds } from "./runtime-utils.js";
@@ -55,7 +55,7 @@ export async function armItemSpellshape(message, item) {
     if (activation.arm?.type === "self-damage") {
         const roll = await new (damageRollClass())(`${activation.arm.formula}[${activation.arm.damageType}]`).evaluate();
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(activation.label)}</strong>: damage to ${escapeHTML(actor.name)}` }).catch(() => null);
-        await actor.applyDamage({ damage: roll.total, token: actor.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set() });
+        await applyDamageKeepingHidden(actor, { damage: roll.total, token: actor.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set() });
         pending.armed = roll.total;
     }
     return pendingShapeEffect(actor, item, "Item", pending);

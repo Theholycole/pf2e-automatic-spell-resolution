@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyAreaFall, applyBacklash, carryOutForcedMovement, targetHiddenNow } from "../scripts/basic-save-runtime.js";
+import { readFileSync, readdirSync } from "node:fs";
+
+import { applyAreaFall, applyBacklash, carryOutForcedMovement, castTokenOf, targetHiddenNow } from "../scripts/basic-save-runtime.js";
 
 const GMS = ["gm", "gm2"];
 function world(t) {
@@ -120,4 +122,81 @@ test("a target counts as hidden when its snapshot says so or its token was hidde
     assert.equal(targetHiddenNow({ tokenUuid: "Scene.s.Token.gone" }), false);
     globalThis.fromUuidSync = () => { throw new Error("no canvas"); };
     assert.equal(targetHiddenNow({ tokenUuid: "Scene.s.Token.later" }), false);
+});
+
+// Astra's batch on ae452c4: the caster's token is the one that cast — never the first of several twins; none known for sure, the GMs apply it.
+const BACKLASH = { formula: "10[void]", caster: "20[void]" };
+test("Massacre: a hidden caster with a visible linked twin listed first — its share and name stay the GMs', through the token that cast", async t => {
+    const { messages, applied, creature } = world(t);
+    const caster = creature("Secret Necromancer", "Hidden Caster", true), guard = creature("Real Guard", "Hooded Figure", false);
+    const twin = { ...caster.token, uuid: "Scene.s.Token.twin", name: "Visible Twin", hidden: false };
+    caster.actor.getActiveTokens = () => [twin, caster.token];
+    const damagedThrough = [];
+    const apply = caster.actor.applyDamage; caster.actor.applyDamage = function (options) { damagedThrough.push(options.token?.name); return apply.call(this, options); };
+    globalThis.game.messages = new Map([["cast", { token: caster.token }]]);
+    await applyBacklash({ spellName: "Massacre", sourceMessageId: "cast", sourceActorUuid: caster.actor.uuid, targets: [guard.target], backlash: BACKLASH });
+    assert.deepEqual(applied, ["Real Guard", "Secret Necromancer"]);
+    assert.deepEqual(damagedThrough, ["Hidden Caster"]);
+    assert.doesNotMatch(publicText(messages), /Secret Necromancer|Hidden Caster|Visible Twin|20/);
+    assert.match(gmText(messages), /Hidden Caster 20/);
+});
+
+test("Massacre: an off-canvas caster's own (synthetic) token, hidden — GM-only; no active tokens needed", async t => {
+    const { messages, applied, creature } = world(t);
+    const caster = creature("Secret Necromancer", "Hidden Caster", true), guard = creature("Real Guard", "Hooded Figure", false);
+    caster.actor.token = caster.token; caster.actor.getActiveTokens = () => [];
+    globalThis.game.messages = new Map();
+    await applyBacklash({ spellName: "Massacre", sourceActorUuid: caster.actor.uuid, targets: [guard.target], backlash: BACKLASH });
+    assert.deepEqual(applied, ["Real Guard", "Secret Necromancer"]);
+    assert.doesNotMatch(publicText(messages), /Secret Necromancer|Hidden Caster|20/);
+    assert.match(gmText(messages), /Hidden Caster 20/);
+});
+
+test("Massacre: two twins and nothing recorded — the caster's share is rolled for the GMs to apply by hand, never dealt through a guess", async t => {
+    const { messages, applied, creature } = world(t);
+    const caster = creature("Secret Necromancer", "Hidden Caster", true), guard = creature("Real Guard", "Hooded Figure", false);
+    const twin = { ...caster.token, uuid: "Scene.s.Token.twin", name: "Visible Twin", hidden: false };
+    caster.actor.getActiveTokens = () => [twin, caster.token];
+    globalThis.game.messages = new Map();
+    const result = await applyBacklash({ spellName: "Massacre", sourceActorUuid: caster.actor.uuid, targets: [guard.target], backlash: BACKLASH });
+    assert.deepEqual(applied, ["Real Guard"]);
+    assert.equal(result.hit.find(entry => entry.manual)?.amount, 20);
+    const shown = publicText(messages), gm = gmText(messages);
+    assert.match(shown, /^Massacre .*Hooded Figure 10\./m);
+    assert.doesNotMatch(shown, /Secret Necromancer|Hidden Caster|Visible Twin|20/);
+    assert.match(gm, /Secret Necromancer 20.*apply the caster's 20 by hand/s);
+});
+
+test("the cast token: recorded first, then the cast message's, then a token actor's own, then the only active one; never another actor's", async t => {
+    const { creature } = world(t);
+    const caster = creature("Caster", "Caster Token", false), other = creature("Other", "Other Token", false);
+    const twin = { ...caster.token, uuid: "Scene.s.Token.twin", name: "Twin" };
+    globalThis.game.messages = new Map([["cast", { token: twin }], ["foreign", { token: other.token }]]);
+    caster.actor.getActiveTokens = () => [twin, caster.token];
+    assert.equal((await castTokenOf({ sourceTokenUuid: caster.token.uuid, sourceMessageId: "cast" }, caster.actor)).name, "Caster Token");
+    assert.equal((await castTokenOf({ sourceMessageId: "cast" }, caster.actor)).name, "Twin");
+    assert.equal(await castTokenOf({ sourceMessageId: "foreign" }, caster.actor), null);
+    assert.equal(await castTokenOf({ sourceTokenUuid: other.token.uuid }, caster.actor), null);
+    caster.actor.getActiveTokens = () => [{ document: caster.token }];
+    assert.equal((await castTokenOf({ sourceMessageId: "foreign" }, caster.actor)).name, "Caster Token");
+    assert.equal(await castTokenOf({}, null), null);
+});
+
+test("Falling Sky: with the caster's token unknown, the public summary speaks as the spell", async t => {
+    const { messages, creature } = world(t);
+    const caster = creature("Secret Necromancer", "Hidden Caster", false), seen = creature("Orc Actor", "Hooded Figure", false);
+    const twin = { ...caster.token, uuid: "Scene.s.Token.twin", name: "Visible Twin" };
+    caster.actor.getActiveTokens = () => [twin, caster.token];
+    globalThis.game.messages = new Map();
+    await applyAreaFall({ spellName: "Falling Sky", sourceActorUuid: caster.actor.uuid, targets: [seen.target], areaFall: { cap: 100, multiplier: 2, type: "bludgeoning" } });
+    const summary = messages.find(message => message.kind === "summary");
+    assert.deepEqual(summary.speaker, { alias: "Falling Sky" });
+});
+
+test("no module script deals PF2e damage to a token outside the hidden-aware helpers", () => {
+    const dir = new URL("../scripts/", import.meta.url);
+    const direct = readdirSync(dir).filter(name => name.endsWith(".js") && name !== "native-damage-receipt.js")
+        .flatMap(name => readFileSync(new URL(name, dir), "utf8").split("\n").map((line, index) => [name, index + 1, line]))
+        .filter(([, , line]) => /\.applyDamage\(\{[^)]*\btoken\b/.test(line)).map(([name, line]) => `${name}:${line}`);
+    assert.deepEqual(direct, []);
 });

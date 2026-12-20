@@ -20,6 +20,7 @@ import { readCastReaction } from "../src/compiler/plus-feature-rules.js";
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from "./native-outcome-effects.js";
 import { tokenDistance } from "./token-distance.js";
 import { MODULE_ID, activeGM, castRankOf, escapeHTML, gmIds, isCastMessage } from "./runtime-utils.js";
+import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
 const hasFeat = (actor, slug) => (actor?.itemTypes?.feat ?? []).some(item => item.slug === slug);
 const hasAbility = (actor, slug) => [...(actor?.itemTypes?.action ?? []), ...(actor?.itemTypes?.feat ?? [])].some(item => item.slug === slug);
 
@@ -376,7 +377,7 @@ async function runCastingRuleOnce(message, button, data) {
         if (side(targetToken) !== side(casterToken) && !game.user.isGM) throw new Error(`${target.name} isn't on the caster's side; the GM decides whether it's willing.`);
         // ("another" creature: not the heal's own target.)
         if (healed.some(uuid => uuid === target.uuid || uuid === targetToken.document?.uuid)) throw new Error(`${target.name} is the heal's own target; target another creature.`);
-        await target.applyDamage({ damage: -Number(data.rank), token: target.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+        await applyDamageKeepingHidden(target, { damage: -Number(data.rank), token: target.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
         try { await ChatMessage.create({ speaker: cast.speaker, content: `<p><strong>Communal Healing</strong>: ${escapeHTML(target.name)} regains ${Number(data.rank)} Hit Points.</p>` }); } catch (_) {}
         return { healed: target.name, amount: Number(data.rank) };
     }

@@ -4,7 +4,7 @@
 //   - PF2e's Spellshape selector switched off once the spell is cast ("If the next action you use is to Cast a Spell …");
 //   - the riders applied on each creature after the spell's own outcome (the save card calls `applyShapeRiders`).
 import { readSpellshapeFeat, readWand, unmetRequirement } from "../src/compiler/spellshape-readers.js";
-import { applyDamageWithReceipt } from "./native-damage-receipt.js";
+import { applyDamageWithReceipt, applyDamageKeepingHidden } from "./native-damage-receipt.js";
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from "./native-outcome-effects.js";
 import { tokenDistance } from "./token-distance.js";
 import { grantSummonBenefit } from "./summon-benefits.js";
@@ -257,7 +257,7 @@ async function applyCastRiders(actor, message, shapes, facts, spell, rank) {
             const hp = () => Number(actor.hitPoints?.value ?? 0) + Number(actor.system?.attributes?.hp?.temp ?? 0);
             const before = hp();
             const DamageRollClass = CONFIG.Dice.rolls.find(cls => cls.name === "DamageRoll"); const roll = await new DamageRollClass(`{${amount}[${rider.damageType ?? "untyped"}]}`).evaluate();
-            await actor.applyDamage({ damage: roll, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined, item: spell ?? undefined, rollOptions: new Set(["havok"]) }).catch(() => null);
+            await applyDamageKeepingHidden(actor, { damage: roll, token: actor.getActiveTokens?.(true, true)?.[0] ?? undefined, item: spell ?? undefined, rollOptions: new Set(["havok"]) }).catch(() => null);
             const taken = before - hp();
             if (rider.failsIfAvoided && taken < amount) {
                 const { loseSpell } = await import("./casting-rules-runtime.js");
@@ -434,7 +434,7 @@ async function applyCastRiders(actor, message, shapes, facts, spell, rank) {
             const healed = targetToken?.actor ?? actor;
             const roll = await new Roll(`${rider.dice * (rider.perRank ? rank : 1)}d${rider.faces}`).evaluate();
             await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(shape.name)}</strong>: healing for ${escapeHTML(healed.name)}` }).catch(() => null);
-            await healed.applyDamage({ damage: -roll.total, token: healed.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+            await applyDamageKeepingHidden(healed, { damage: -roll.total, token: healed.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
             results.push({ label: `${shape.name}: ${healed.name} regains ${roll.total} Hit Points`, status: "applied" });
         } else if (rider.type === "terrain" && rider.where === "placed-burst") {
             // (Garland Spell: "a garland of plants grows in a 10-foot burst in the spell's range" — grown from its card at the targeted token.)
@@ -2122,12 +2122,12 @@ export async function shapeOnApplied(message) {
             // ("which can't be reduced or mitigated in any way": straight from the caster's Hit Points.)
             const hp = Number(caster.system?.attributes?.hp?.value ?? 0);
             await caster.update({ "system.attributes.hp.value": Math.max(0, hp - roll.total) });
-            await actor.applyDamage({ damage: -roll.total, token: token ?? undefined, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+            await applyDamageKeepingHidden(actor, { damage: -roll.total, token: token ?? undefined, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
             results.push({ label: `${shape.name}: ${caster.name} loses ${roll.total} Hit Points; ${actor.name} regains them`, status: "applied" });
         } else if (rider.type === "healed-extra") {
             if (!await firstForCast(cast, `${shape.name}:extra`)) continue;
             const amount = rider.amount === "level" ? Number(caster.level ?? 0) : Number(rider.amount);
-            await actor.applyDamage({ damage: -amount, token: token ?? undefined, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+            await applyDamageKeepingHidden(actor, { damage: -amount, token: token ?? undefined, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
             results.push({ label: `${shape.name}: ${actor.name} regains ${amount} Hit Points more`, status: "applied" });
         } else if (rider.type === "counteract-affliction") {
             // ("you can attempt to counteract a disease or poison affecting one target": the module's counteract card, against a tracked affliction.)
@@ -2566,7 +2566,7 @@ async function castCards(actor, message, shape, rider, facts, spell, rank) {
         const casterToken = actor.getActiveTokens?.(true, true)?.[0];
         const amount = amountAt(rider.amount, rank, Number(actor.level ?? 1));
         for (const token of casterToken ? tokensWithin(casterToken, rider.within).filter(token => token.actor !== actor && token.actor.alliance && token.actor.alliance === actor.alliance) : []) {
-            await token.actor.applyDamage({ damage: -amount, token, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+            await applyDamageKeepingHidden(token.actor, { damage: -amount, token, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
             results.push({ label: `${shape.name}: ${token.name} regains ${amount} Hit Points`, status: "applied" });
         }
     } else if (rider.type === "card" && rider.center !== "target") {
@@ -2815,7 +2815,7 @@ export async function turnStartShapeHeal(combat) {
         const dice = Number(base?.[1] ?? 1) + Math.floor((data.rank - Number(heal?.system?.level?.value ?? 1)) / interval) * Number(step?.[1] ?? 1);
         const roll = await new Roll(`${dice}d${base?.[2] ?? 8}`).evaluate();
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(data.label)}</strong>: ${escapeHTML(data.spell)} on ${escapeHTML(actor.name)}` }).catch(() => null);
-        await actor.applyDamage({ damage: -roll.total, token: actor.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+        await applyDamageKeepingHidden(actor, { damage: -roll.total, token: actor.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
         await effect.delete().catch(() => null);
         done.push({ healed: roll.total });
     }

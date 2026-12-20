@@ -28,7 +28,7 @@ import { levelTierAt } from "../src/compiler/level-tiers.js";
 import { thrallChargeDice } from "../src/compiler/thrall-summon.js";
 import { makeThralls, destroyThrall, isThrall } from "./thrall-tokens.js";
 import { prophecyValue } from "../src/compiler/prophecy.js";
-import { applyDamageWithReceipt } from "./native-damage-receipt.js";
+import { applyDamageWithReceipt, applyDamageKeepingHidden } from "./native-damage-receipt.js";
 import { isDying, recoverFromDying, revivedNote } from "./dying-recovery.js";
 import { validateActorTarget, actorAlliance } from "./basic-save-core.js";
 import { foodPieces, foodSeconds } from "../src/compiler/food-healing.js";
@@ -8786,7 +8786,7 @@ export class EffectRuntime {
         for (const slug of ["dying", "unconscious"]) { const condition = target.getCondition?.(slug); if (condition) await condition.delete(); }
         await target.update({ "system.attributes.hp.value": 1 });
         const casterToken = sourceActor.getActiveTokens?.(true, false)?.[0];
-        if (rest > 0) await sourceActor.applyDamage({ damage: rest, token: casterToken?.document ?? undefined, skipIWR: data.ignoreIWR === true });
+        if (rest > 0) await applyDamageKeepingHidden(sourceActor, { damage: rest, token: casterToken?.document ?? undefined, skipIWR: data.ignoreIWR === true });
         for (const actor of [target, sourceActor]) {
             const wounded = actor.getCondition?.("wounded");
             if (wounded) await actor.increaseCondition("wounded"); else await actor.increaseCondition("wounded", { value: data.wounded });
@@ -8807,7 +8807,7 @@ export class EffectRuntime {
         const hp = ally.system.attributes.hp;
         const restored = Math.min(moved, Math.max(0, Number(hp.max) - Number(hp.value)));
         if (restored > 0) await ally.update({ "system.attributes.hp.value": Number(hp.value) + restored });
-        await sourceActor.applyDamage({ damage: moved, token: casterToken?.document ?? undefined, skipIWR: true });
+        await applyDamageKeepingHidden(sourceActor, { damage: moved, token: casterToken?.document ?? undefined, skipIWR: true });
         try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content: `<h3>${escapeHTML(plan.source.name)}</h3><p>${moved} of ${escapeHTML(ally.name)}'s damage is redirected to ${escapeHTML(sourceActor.name)} (no immunities, weaknesses or resistances).</p>${data.notes.map(note => `<p class="pf2e-auto-gm-reminder">${escapeHTML(note)}</p>`).join("")}` }); } catch (_) {}
         return { status: "applied", plan, moved, restored };
     }
@@ -10551,7 +10551,7 @@ export class EffectRuntime {
         const roll = await new DamageRollClass(formula).evaluate();
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: ${escapeHTML(token.name)} loses ${data.kind === "lore" ? "a Lore skill" : `a rank ${units} spell`}` });
         const before = Number(token.actor.system?.attributes?.hp?.value ?? 0);
-        await token.actor.applyDamage({ damage: roll, token, item: data.sourceItemUuid ? await castSpellFromUuid(data) : undefined, rollOptions: new Set() });
+        await applyDamageKeepingHidden(token.actor, { damage: roll, token, item: data.sourceItemUuid ? await castSpellFromUuid(data) : undefined, rollOptions: new Set() });
         await message.setFlag(MODULE_ID, "stealDamage", { ...data, stolen: { actorUuid: token.actor.uuid, units, outcome } });
         return { status: "stolen", outcome, units, formula: roll.formula, total: roll.total, lost: before - Number(token.actor.system?.attributes?.hp?.value ?? 0) };
     }
@@ -10692,7 +10692,7 @@ export class EffectRuntime {
                 const DamageRollClass = CONFIG.Dice.rolls.find(cls => cls.name === "DamageRoll") ?? Roll;
                 const roll = await new DamageRollClass("1d6[bludgeoning]").evaluate();
                 await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `${data.spellName}: Trip (critical success)` });
-                await target.applyDamage({ damage: roll, token: token, rollOptions: new Set() });
+                await applyDamageKeepingHidden(target, { damage: roll, token: token, rollOptions: new Set() });
                 applied.push(`${target.name}: ${roll.total} bludgeoning`);
             }
             if (outcome === "criticalFailure") await prone(caster);
@@ -11985,7 +11985,7 @@ export class EffectRuntime {
         const damage = await new DamageRoll(`{${[formulas.direct, formulas.persistent].filter(Boolean).join(",")}}`).evaluate();
         await damage.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: ${escapeHTML(target.name)} (${degree.replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`)})` });
         const before = new Set((target.itemTypes?.condition ?? []).map(item => item.id));
-        await target.applyDamage({ damage, token });
+        await applyDamageKeepingHidden(target, { damage, token });
         Object.assign(result, { formula: damage.formula, total: damage.total });
         if (degree === "success") return result;
         const persistent = (target.itemTypes?.condition ?? []).find(item => item.slug === "persistent-damage" && !before.has(item.id) && item.system?.persistent?.damageType === data.type);
@@ -12387,7 +12387,7 @@ export class EffectRuntime {
                 const damage = await new DamageRoll(`{${ranged ? illusion.rangedFormula : illusion.formula}[${illusion.type}]}`).evaluate();
                 await damage.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(record.name)}</strong>: the image's Strike (nonlethal)` });
                 const before = Number(target.hitPoints?.value ?? 0);
-                await target.applyDamage({ damage, token, rollOptions: new Set(["nonlethal"]) });
+                await applyDamageKeepingHidden(target, { damage, token, rollOptions: new Set(["nonlethal"]) });
                 dealt = Math.max(0, before - Number(target.hitPoints?.value ?? 0));
                 if (tracked()) tracked().total += dealt; else record.illusory.damage.push({ actorUuid: target.uuid, total: dealt });
             }
@@ -12464,7 +12464,7 @@ export class EffectRuntime {
             // (PF2e's untyped damage: no flavor.)
             const roll = await new DamageRoll(`{${data.formula}}`).evaluate();
             await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: expelled from the damaged ${escapeHTML(data.substance ?? "plant")}` });
-            await caster.applyDamage({ damage: roll, token: caster.getActiveTokens?.(true, true)?.[0] });
+            await applyDamageKeepingHidden(caster, { damage: roll, token: caster.getActiveTokens?.(true, true)?.[0] });
             total = roll.total;
         }
         await this.ongoing.request("end", { castId: data.castId });
@@ -12566,7 +12566,7 @@ export class EffectRuntime {
         const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
         const touch = await new DamageRoll(`{${at.formula}[${data.type}]}`).evaluate();
         await touch.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong> (${actions} action${actions === 1 ? "" : "s"}): the touch` });
-        await victim.applyDamage({ damage: touch, token: target, item: itemOrSource ?? undefined });
+        await applyDamageKeepingHidden(victim, { damage: touch, token: target, item: itemOrSource ?? undefined });
         // Pushed back away from the caster (forced-movement.js: the nearest of the 8 directions, walls and the scene's edge stop it, never ending in
         // another creature's space).
         const casterPoint = { x: casterToken.x + Number(casterToken.width ?? 1) * canvas.grid.size / 2, y: casterToken.y + Number(casterToken.height ?? 1) * canvas.grid.size / 2 };
@@ -12577,7 +12577,7 @@ export class EffectRuntime {
             const before = Number(victim.hitPoints?.value ?? 0);
             const fall = await new DamageRoll(`{${at.fall}[${data.falling.type}]}`).evaluate();
             await fall.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: ${escapeHTML(victim.name)} falls ${at.up} feet` });
-            await victim.applyDamage({ damage: fall, token: target });
+            await applyDamageKeepingHidden(victim, { damage: fall, token: target });
             fallen = before - Number(victim.hitPoints?.value ?? 0);
             if (fallen > 0 && data.falling.prone && !victim.hasCondition?.("prone")) await victim.increaseCondition("prone");
         }
@@ -12657,7 +12657,7 @@ export class EffectRuntime {
         const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
         const roll = await new DamageRoll(`{${data.formula}[${data.type}]}`).evaluate();
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: await fromUuid(data.sourceActorUuid) }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: ${escapeHTML(actor.name)} touched a blazing weapon` });
-        await actor.applyDamage({ damage: roll, token });
+        await applyDamageKeepingHidden(actor, { damage: roll, token });
         return { total: roll.total };
     }
 

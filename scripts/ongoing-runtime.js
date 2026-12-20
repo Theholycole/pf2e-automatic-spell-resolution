@@ -8,7 +8,7 @@ import { MODULE_ID, createStreakQuickened } from "./effect-runtime.js";
 import { clone, escapeHTML, randomID, activeUsers, confirmAction } from "./runtime-utils.js";
 import { ONGOING_FLAG, coordinatorId } from "./ongoing-core.js";
 import { counteracts } from "./affliction-care-core.js";
-import { applyDamageWithReceipt } from "./native-damage-receipt.js";
+import { applyDamageWithReceipt, applyDamageKeepingHidden } from "./native-damage-receipt.js";
 import { revealInformation } from "./reveal-runtime.js";
 import { castSpellFromUuid, castSpellSource } from './cast-spell.js';
 
@@ -376,13 +376,13 @@ export class OngoingRuntime {
             if (record.luminance.struck.includes(token.actor.uuid)) throw Error(`${token.name} already took it this round.`);
             const amount = Math.floor(reservoir / 2);
             const roll = await new DamageRoll(`${amount}[vitality]`).evaluate();
-            await token.actor.applyDamage({ damage: roll, token, skipIWR: false });
+            await applyDamageKeepingHidden(token.actor, { damage: roll, token, skipIWR: false });
             record.luminance.struck.push(token.actor.uuid); await this.save(journal, record);
             return { status: "struck", amount };
         }
         if (casterToken && tokenDistance(casterToken, token) > record.luminance.bright * 2) throw Error(`${token.name} isn't within the light.`);
-        if (undead) { const roll = await new DamageRoll(`${reservoir}[vitality]`).evaluate(); await token.actor.applyDamage({ damage: roll, token, skipIWR: false }); }
-        else await token.actor.applyDamage({ damage: -reservoir, token, skipIWR: true });
+        if (undead) { const roll = await new DamageRoll(`${reservoir}[vitality]`).evaluate(); await applyDamageKeepingHidden(token.actor, { damage: roll, token, skipIWR: false }); }
+        else await applyDamageKeepingHidden(token.actor, { damage: -reservoir, token, skipIWR: true });
         await this.end(journal, { reason: "dismissed" });
         return { status: "dismissed", amount: reservoir, healed: !undead };
     }

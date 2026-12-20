@@ -13,6 +13,7 @@ import { readBloodMagic } from "../src/compiler/blood-magic.js";
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from "./native-outcome-effects.js";
 import { startShapeCard, shapeDC } from "./spellshape-runtime.js";
 import { MODULE_ID, activeGM, escapeHTML } from "./runtime-utils.js";
+import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
 
 const CONCEALED = "Compendium.pf2e.conditionitems.Item.DmAIPqOBomZ7H95W";
 const hasFeat = (actor, slug) => (actor.itemTypes?.feat ?? []).some(item => item.slug === slug);
@@ -126,7 +127,7 @@ export async function runBloodMagic(message, choice, { target = null, tenacious 
         const DamageRoll = CONFIG.Dice.rolls.find(roll => roll.name === "DamageRoll");
         const roll = await new DamageRoll(`${rank}[${type}]`).evaluate();
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>Blood magic</strong> (${escapeHTML(line.name)}): ${escapeHTML(recipient.name)}` }).catch(() => null);
-        await recipient.applyDamage({ damage: roll, token: recipient.getActiveTokens?.(true, true)?.[0], rollOptions: new Set(["blood-magic"]) });
+        await applyDamageKeepingHidden(recipient, { damage: roll, token: recipient.getActiveTokens?.(true, true)?.[0], rollOptions: new Set(["blood-magic"]) });
         result = { damage: roll.total, type };
     } else if (option.spite) {
         const combat = game.combat?.started ? game.combat : null;

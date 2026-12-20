@@ -63,6 +63,7 @@ import { catalystOnDamage, catalystOnDecoy, catalystOnFlatCheck, catalystOnCast,
 import { essenceOnCast, essenceOnCombatStart, essenceOnCombatEnd, lifeReservoirRank, lifeReservoirOnHealing, lifeReservoirOnRefocus, essenceConduitOnCard, essenceActivationOnCard, incantationsOnRefocus, unstableDrawOnCard } from "./essence-runtime.js";
 import { creatureAbilitiesOnCast, runCreatureAbility, bindCreatureAbilityButtons, readCreatureSpellAbility } from "./creature-spell-abilities-runtime.js";
 import { SUPPLEMENT_FILES, SUPPLEMENT_FOLDER, setSupplement } from "../src/compiler/supplements/supplement-store.js";
+import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
 
 // The user's own copies of tables the module doesn't ship (Patron's Apocalypse's, from the book): Data/pf2e-automatic-resolution-supplements/, read as the module
 // loads; a missing file leaves that spell unautomated.
@@ -2039,7 +2040,7 @@ async function sourceCreatureDamage(plan, item, targets) {
     const DamageRoll = CONFIG.Dice.rolls.find(roll => roll.name === "DamageRoll");
     const roll = await new DamageRoll(`${data.formula}[${data.type}]`).evaluate();
     await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: item?.actor }), flavor: `<strong>${foundry.utils.escapeHTML(item?.name ?? "")}</strong>: the fire source ${foundry.utils.escapeHTML(token.name)} is a creature` }).catch(() => null);
-    await token.actor.applyDamage({ damage: roll, token, item, rollOptions: new Set() });
+    await applyDamageKeepingHidden(token.actor, { damage: roll, token, item, rollOptions: new Set() });
     return roll.total;
 }
 
