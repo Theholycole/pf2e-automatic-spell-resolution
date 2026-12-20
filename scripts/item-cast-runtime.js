@@ -134,7 +134,7 @@ export async function castFromItem(item, index = 0, { host: hostOverride = null 
     const mark = game.messages.size;
     await entry.cast(spell, { rank, consume: false });
     let message = null;
-    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
+    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor && (!entry.item || entry.item.id === spell.id || entry.item.uuid === spell.uuid)); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
     const notes = [];
     if (cast.note) notes.push(`${item.name}: ${unlink(cast.note)}.`);
     if (cast.casterImmune) notes.push(`${item.name}: ${actor.name} is immune to the ${cast.name}'s effect, though allies are not.`);
@@ -263,15 +263,28 @@ export async function reservoirOnStrike(message) {
     if (!entry) return null;
     const data = stored(actor, entry.weapon);
     return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), whisper: [...new Set([...gmIds(), ...ownerIds(actor)])],
-        flags: { [MODULE_ID]: { kind: "item-cast-card", reservoir: { actorUuid: actor.uuid, weaponId: entry.weapon.id, targetUuid: context.target?.token ?? null, degree: context.outcome, release: true } } },
+        flags: { [MODULE_ID]: { kind: "item-cast-card", reservoir: { actorUuid: actor.uuid, weaponId: entry.weapon.id, targetUuid: context.target?.token ?? null, degree: context.outcome, release: true, storedId: data.storedId ?? null, storedName: data.name, storedRank: data.rank, strikeId: message.id } } },
         content: `<section class="pf2e-auto-runtime-card"><p><strong>Spell Reservoir</strong> (Channeled Release): ${escapeHTML(data.name)} at the creature hit — saves against DC ${RESERVOIR.dc}${data.attack ? `; the Strike's ${escapeHTML(context.outcome)} is the spell attack's result` : ""}.</p><button type="button" data-pf2e-auto-reservoir="release">Release ${escapeHTML(data.name)}</button></section>` });
 }
 
 /** The weapon's stored spell cast at the targets from an entry of the rune's own: Channeled Release's DC 30 (its Strike's degree the spell attack's,
  *  a GM line), or an item's own numbers — Animate Dreamer's Unleash Spell, a spell attack +25 and DC 33 (api.itemCasts.reservoirCast, 2026-10-29). */
-async function releaseStored(actor, weapon, { targets = [], degree = null, dc = null, attack = null } = {}) {
+// (2026-12-20, Astra's Spell review 7: one release at a time per weapon; the weapon emptied only once the cast went through — a cast that
+// fails before it's made keeps the spell stored.)
+const reservoirJobs = new Map();
+function perWeapon(key, work) {
+    const run = (reservoirJobs.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+    reservoirJobs.set(key, run);
+    run.finally(() => { if (reservoirJobs.get(key) === run) reservoirJobs.delete(key); }).catch(() => {});
+    return run;
+}
+async function releaseStored(actor, weapon, options = {}) {
+    return perWeapon(`${actor.uuid}:${weapon.id}`, () => releaseNow(actor, weapon, options));
+}
+async function releaseNow(actor, weapon, { targets = [], degree = null, dc = null, attack = null, storedId = undefined, storedName = undefined, storedRank = undefined } = {}) {
     const held = stored(actor, weapon);
     if (!held) throw new Error(`${weapon.name} holds no spell.`);
+    if ((storedId !== undefined && (held.storedId ?? null) !== storedId) || (storedName !== undefined && (held.name !== storedName || Number(held.rank) !== Number(storedRank)))) throw new Error(`${weapon.name} holds a different spell now than when this card was posted.`);
     const tokens = (targets ?? []).map(target => target?.object ?? target?.document?.object ?? target).filter(Boolean);
     if (tokens.length && typeof canvas?.tokens?.setTargets === "function") canvas.tokens.setTargets(tokens.map(token => token.id ?? token.document?.id).filter(Boolean));
     else tokens[0]?.setTarget?.(true, { releaseOthers: true });
@@ -282,8 +295,9 @@ async function releaseStored(actor, weapon, { targets = [], degree = null, dc = 
     delete source._id;
     source.system.location = { value: entry.id, heightenedLevel: held.rank };
     const [spell] = await actor.createEmbeddedDocuments("Item", [source]);
+    try { await entry.cast(spell, { rank: held.rank, consume: false }); }
+    catch (error) { await spell?.delete?.().catch(() => null); throw error; }
     await actor.unsetFlag(MODULE_ID, `spellReservoir.${weapon.id}`);
-    await entry.cast(spell, { rank: held.rank, consume: false });
     if (held.attack && degree) try { await ChatMessage.create({ whisper: gmIds(), content: `<p class="pf2e-auto-gm-reminder"><strong>Spell Reservoir</strong> (GM): ${escapeHTML(held.name)}'s spell attack takes the Strike's result — ${escapeHTML(degree)}.</p>` }); } catch (_) {}
     return { released: held.name, spellId: spell.id, dc: numbers.dc, attack: numbers.attack };
 }
@@ -313,7 +327,7 @@ export async function runReservoirButton(message, action) {
     if (action === "store") {
         if (stored(actor, weapon)) throw new Error(`${weapon.name} already holds a spell.`);
         const attack = (data.spell.source.system?.traits?.value ?? []).includes("attack") || data.spell.source.system?.defense?.passive?.statistic === "ac";
-        await actor.setFlag(MODULE_ID, `spellReservoir.${weapon.id}`, { ...data.spell, attack });
+        await actor.setFlag(MODULE_ID, `spellReservoir.${weapon.id}`, { ...data.spell, attack, storedId: foundry.utils.randomID() });
         const cast = game.messages.get(data.castId);
         if (cast) await loseSpell(cast, `cast into ${weapon.name}'s Spell Reservoir`);
         // (The card now says so, with the rune's Safe Release: "Harmlessly expend the stored spell" — 2026-10-29, the item module's ask.)
@@ -323,8 +337,13 @@ export async function runReservoirButton(message, action) {
     // (Safe Release: the stored spell expended harmlessly, the weapon free for another.)
     if (action === "expend") return reservoirExpend({ actor, weapon });
     if (action === "release") {
+        // (The Strike's own target, still there — never the current selection instead; a card released once.)
+        if (message.flags?.[MODULE_ID]?.reservoir?.released) throw new Error("That was already released.");
         const target = data.targetUuid ? await fromUuid(data.targetUuid).catch(() => null) : null;
-        return releaseStored(actor, weapon, { targets: target ? [target] : [], degree: data.degree });
+        if (!target) throw new Error("The creature the Strike hit isn't there any more; nothing was released.");
+        const done = await releaseStored(actor, weapon, { targets: [target], degree: data.degree, storedId: data.storedId ?? null, ...(data.storedName !== undefined ? { storedName: data.storedName, storedRank: data.storedRank } : {}) });
+        await message.update?.({ [`flags.${MODULE_ID}.reservoir.released`]: true })?.catch?.(() => null);
+        return done;
     }
     throw new Error(`Unknown Spell Reservoir action ${action}.`);
 }
@@ -374,6 +393,9 @@ export async function castSpellForItem({ actor, token = null, spell, rank = null
             const roll = targetActor ? await targetActor.saves?.[statistic]?.roll({ dc: { value: saveDC }, skipDialog: true }) : null;
             saves.push({ target, name: targetActor?.name ?? null, degree: Number(roll?.degreeOfSuccess ?? -1) });
         }
+        // (2026-12-20, Astra's Spell review 9: a save that wasn't rolled isn't a success — nothing cast, said.)
+        const unrolled = saves.filter(entry => entry.degree < 0);
+        if (unrolled.length) throw new Error(`${item?.name ?? spell?.name ?? "The item"}: ${unrolled.map(entry => entry.name ?? "a target").join(", ")}'s ${statistic} save wasn't rolled; nothing was cast.`);
         // (Those that fail are subject to the spell; the rest are untouched.)
         targets = saves.filter(entry => entry.degree >= 0 && entry.degree <= 1).map(entry => entry.target);
         if (!targets.length) return { message: null, resisted: true, saves: saves.map(({ name, degree }) => ({ name, degree })) };
@@ -420,7 +442,7 @@ export async function castSpellForItem({ actor, token = null, spell, rank = null
     const mark = game.messages.size;
     await entry.cast(made, { rank: castRank, consume: false });
     let message = null;
-    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
+    for (let i = 0; i < 40 && !message; i++) { message = game.messages.contents.slice(mark).find(entry => isCastMessage(entry) && entry.actor === actor && (!entry.item || entry.item.id === made.id || entry.item.uuid === made.uuid)); if (!message) await new Promise(resolve => setTimeout(resolve, 250)); }
     if (message) {
         await message.setFlag(MODULE_ID, "castFromItem", { itemName: holder.name, itemUuid, rank: castRank, dc: numbers.dc, counteract: counteract != null ? Number(counteract) : null,
             targets: tokens.map(entry => entry.document?.uuid ?? entry.uuid).filter(Boolean), ...(attackDegree ? { attackDegree } : {}), ...(actions != null ? { actions: Number(actions) } : {}), ...(growth != null ? { growth: { feet: Number(growth.feet) } } : {}) }).catch(() => null);
