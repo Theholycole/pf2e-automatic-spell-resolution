@@ -44,9 +44,10 @@ export function assertSpellNotLost(sourceMessageId) {
     if (lost) throw new Error(`The spell was lost (${lost.reason}); it has no effect.`);
 }
 
-async function flatCheck(actor, dc, label) {
+// (secret: the GMs' alone — a flat check that names a GM-hidden creature; live Player check 2026-12-20.)
+async function flatCheck(actor, dc, label, { secret = false } = {}) {
     const roll = await new Roll("1d20").evaluate();
-    await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(label)}</strong>: flat check DC ${dc}` }).catch(() => null);
+    await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(label)}</strong>: flat check DC ${dc}`, ...(secret ? { whisper: gmIds() } : {}) }, secret ? { messageMode: "gm", rollMode: "gmroll" } : {}).catch(() => null);
     return roll.total >= dc;
 }
 
@@ -111,13 +112,17 @@ export async function castingRulesOnCast(message, { spellLike = null } = {}) {
             if (!target || target === actor) continue;
             const dc = target.hasCondition?.("hidden") ? 11 : target.hasCondition?.("concealed") ? 5 : null;
             if (!dc) continue;
-            const hit = await flatCheck(actor, dc, `${spell.name} at ${token.name} (${dc === 11 ? "hidden" : "concealed"})`);
-            (done.targetChecks ??= []).push({ target: token.name, dc, hit });
+            const secret = Boolean(token.document?.hidden ?? token.hidden);
+            const hit = await flatCheck(actor, dc, `${spell.name} at ${token.name} (${dc === 11 ? "hidden" : "concealed"})`, { secret });
+            (done.targetChecks ??= []).push({ target: token.name, dc, hit, secret });
             if (!hit) misses.push(target.uuid);
         }
         if (misses.length) {
             await message.setFlag(MODULE_ID, "targetMisses", misses);
-            try { await ChatMessage.create({ speaker: message.speaker, content: `<p><strong>${escapeHTML(spell.name)}</strong> fails to affect ${escapeHTML(done.targetChecks.filter(entry => !entry.hit).map(entry => entry.target).join(", "))} (the flat check failed).</p>` }); } catch (_) {}
+            // (A GM-hidden creature's miss told to the GMs only; the visible ones' publicly.)
+            const said = (entries, extra = {}) => entries.length ? ChatMessage.create({ speaker: message.speaker, ...extra, content: `<p><strong>${escapeHTML(spell.name)}</strong> fails to affect ${escapeHTML(entries.map(entry => entry.target).join(", "))} (the flat check failed).</p>` }) : null;
+            const missedEntries = done.targetChecks.filter(entry => !entry.hit);
+            try { await said(missedEntries.filter(entry => !entry.secret)); await said(missedEntries.filter(entry => entry.secret), { whisper: gmIds() }); } catch (_) {}
         }
     }
     // A curse's flat check on every cast — Nethys's Moderate Curse: "Whenever you cast a spell, attempt a DC 11 flat check. On a failure, if your spell was
