@@ -1,6 +1,36 @@
 /** Observe PF2e's own application, including overkill, temporary HP and stamina.
  * Never reconstruct damage by subtracting actor HP or re-running IWR.
  */
+/** The GMs' user ids (a GM-only whisper). */
+export const gmUserIds = () => (game.users?.filter?.(user => user.isGM) ?? []).map(user => user.id);
+/** Whether a token (placeable or document) is GM-hidden. */
+export const tokenHidden = token => (token?.document ?? token)?.hidden === true;
+
+// (2026-12-20 live check, Astra's Spell review 1: PF2e posts "X takes N damage" for everyone unless its secret-damage setting is on,
+// whatever the token's visibility — a GM-hidden target's, marked by `marker` among the roll options, is whispered to the GMs before it is
+// created, so no player ever gets it.) Returns the hook id, or null when the token isn't hidden.
+function whisperHiddenDamage(token, marker) {
+    if (!tokenHidden(token)) return null;
+    return Hooks.on("preCreateChatMessage", message => {
+        const context = message.flags?.pf2e?.context;
+        if (context?.type !== "damage-taken" || !context.options?.includes(marker)) return;
+        message.updateSource({ whisper: gmUserIds() });
+    });
+}
+
+let quietSerial = 0;
+/** PF2e's applyDamage with no receipt (Falling Sky's fall, Massacre's backlash), its damage-taken message the GMs' when the token is hidden.
+ * (Astra's batch on 2431ec7: those paths called actor.applyDamage directly, so a hidden token's message stayed public.) */
+export async function applyDamageKeepingHidden(actor, options) {
+    const marker = `pf2e-auto-quiet:${Date.now()}-${++quietSerial}`;
+    const secretHook = whisperHiddenDamage(options.token, marker);
+    try {
+        return await actor.applyDamage({ ...options, rollOptions: new Set([...(options.rollOptions ?? []), marker]) });
+    } finally {
+        if (secretHook !== null) Hooks.off("preCreateChatMessage", secretHook);
+    }
+}
+
 export async function applyDamageWithReceipt(actor, options, applicationId) {
     const marker = `pf2e-auto-application:${applicationId}`;
     const updates = [];
@@ -15,15 +45,7 @@ export async function applyDamageWithReceipt(actor, options, applicationId) {
         const context = message.flags?.pf2e?.context;
         if (context?.type === "damage-taken" && context.options?.includes(marker)) receipts.push(message);
     });
-    // (2026-12-20 live check, Astra's Spell review 1: PF2e posts "X takes N damage" for everyone unless its secret-damage setting is on,
-    // whatever the token's visibility — a GM-hidden target's is whispered to the GMs before it is created, so no player ever gets it.)
-    const token = options.token?.document ?? options.token ?? null;
-    const secretHook = token?.hidden === true ? Hooks.on("preCreateChatMessage", message => {
-        const context = message.flags?.pf2e?.context;
-        if (context?.type !== "damage-taken" || !context.options?.includes(marker)) return;
-        const gms = (game.users?.filter?.(user => user.isGM) ?? []).map(user => user.id);
-        message.updateSource({ whisper: gms });
-    }) : null;
+    const secretHook = whisperHiddenDamage(options.token, marker);
     try {
         // (The roll's damage types among its options, as PF2e's own rolled damage carries them: what reads the damage-taken message — a life link
         // moving it on, a fury's curse — knows its type without asking the GM.)

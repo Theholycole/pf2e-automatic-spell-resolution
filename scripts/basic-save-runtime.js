@@ -4,7 +4,7 @@ import { strikeDeliveryFor, deliveredStrikeMessage } from "./spell-actions-runti
 import {loadNativeEffectTemplate, prepareNativeOutcomeEffectSource, prepareNativeEffectSource, createNativeEffect} from './native-outcome-effects.js';
 import {generatedSpeedLabel, inspectGeneratedSpeedProof, prepareGeneratedSpeedEffectSource} from './generated-outcome-modifier.js';
 import {composeInlinePersistentDamageRoll, selectComponentDamageRoll} from './component-damage.js';
-import { applyDamageWithReceipt, confirmedDamageSummary } from "./native-damage-receipt.js";
+import { applyDamageKeepingHidden, applyDamageWithReceipt, confirmedDamageSummary, tokenHidden } from "./native-damage-receipt.js";
 import { prepareConditionGrantSource, prepareNoteEffectSource, prepareSpellNoteEffectSource } from "./note-effects.js";
 import { revealInformation } from "./reveal-runtime.js";
 import { grantMinionControl } from "./minion-control-runtime.js";
@@ -858,7 +858,7 @@ async function forcedMovementPoint(state, move) {
 }
 
 /** A target's forced movement, when the module can carry it out: {moved, squares, stoppedBy} or {skipped: why}. */
-async function carryOutForcedMovement(state, target, move, token) {
+export async function carryOutForcedMovement(state, target, move, token) {
     if (move.optional || move.upTo || move.direction === "any" || move.direction === "chosen" || move.perHit || move.actions || move.avoid) return { skipped: "the caster's or target's choice" };
     const actor = await fromUuid(target.actorUuid).catch(() => null);
     if (move.trait) {
@@ -884,7 +884,9 @@ async function carryOutForcedMovement(state, target, move, token) {
         if (move.stopped.damage) {
             const DamageRoll = CONFIG.Dice.rolls.find(roll => roll.name === "DamageRoll");
             const roll = await new DamageRoll(`${done.feetLeft}[${move.stopped.damage}]`).evaluate();
-            await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `<strong>${escapeHTML(state.spellName)}</strong>: ${escapeHTML(actor.name)} hits a firm surface (${done.feetLeft} feet left)` }).catch(() => null);
+            // (Astra's batch on 2431ec7: the roll names the token as players see it, and a GM-hidden one's roll is the GMs'.)
+            await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor, token: doc }), flavor: `<strong>${escapeHTML(state.spellName)}</strong>: ${escapeHTML(doc.name || actor.name)} hits a firm surface (${done.feetLeft} feet left)` },
+                tokenHidden(doc) ? { messageMode: "gm" } : {}).catch(() => null);
             done.collision = (await applyDamageWithReceipt(actor, { damage: roll, token: doc.object ?? doc, skipIWR: false, rollOptions: new Set() }, randomID()))?.damage ?? null;
         }
     }
@@ -1225,8 +1227,29 @@ async function castSpellDocument(state, sourceActor) {
     return state.originalSpellSource && sourceActor ? spellFromSource(state.originalSpellSource, sourceActor) : found;
 }
 
+/**
+ * A summary naming creatures (Falling Sky's falls, Massacre's backlash): the visible ones in a public message, the GM-hidden ones (a hidden
+ * caster's backlash too) in a GMs-only one. Speaks as the caster's token unless that token is hidden.
+ * (Astra's batch on 2431ec7: these summaries named every creature by its actor, publicly.)
+ */
+/** Whether a card's target is GM-hidden: at the snapshot, or its token hidden since. */
+export function targetHiddenNow(target) {
+    if (target?.hidden) return true;
+    try { return !!(target?.tokenUuid && fromUuidSync(target.tokenUuid)?.hidden); } catch (_) { return false; }
+}
+/** A roll naming a card's target: the GMs' when that target is hidden (Astra's batch on 2431ec7). */
+const targetRollMode = target => targetHiddenNow(target) ? { messageMode: "gm" } : {};
+
+async function postSplitSummary(state, caster, entries, render) {
+    const casterToken = caster?.getActiveTokens?.(true, true)?.[0] ?? null;
+    const speaker = tokenHidden(casterToken) ? { alias: state.spellName } : ChatMessage.getSpeaker({ actor: caster, ...(casterToken ? { token: casterToken } : {}) });
+    const shown = entries.filter(entry => !entry.hidden), hidden = entries.filter(entry => entry.hidden);
+    if (shown.length) try { await ChatMessage.create({ speaker, content: render(shown) }); } catch (_) {}
+    if (hidden.length) try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: caster }), whisper: gmUserIds(), content: `${render(hidden)}<p><em>(GMs only: hidden creatures.)</em></p>` }); } catch (_) {}
+}
+
 /** Falling Sky: each target token above 0 elevation descends to the ground, taking twice the falling damage for the distance (the distance itself), capped. */
-async function applyAreaFall(state) {
+export async function applyAreaFall(state) {
     const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
     const caster = await fromUuid(state.sourceActorUuid), spell = await castSpellDocument(state, caster);
     const fell = [];
@@ -1239,16 +1262,16 @@ async function applyAreaFall(state) {
         await document.update({ elevation: 0 });
         if (amount > 0) {
             const roll = await new DamageRoll(`${amount}[${state.areaFall.type}]`).evaluate();
-            await actor.applyDamage({ damage: roll, token: document.object ?? document, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
+            await applyDamageKeepingHidden(actor, { damage: roll, token: document.object ?? document, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
         }
-        fell.push({ name: actor.name, feet: elevation, amount });
+        fell.push({ name: document.name || actor.name, hidden: tokenHidden(document), feet: elevation, amount });
     }
-    if (fell.length) try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: caster }), content: `<p><strong>${escapeHTML(state.spellName)}</strong>: ${fell.map(entry => `${escapeHTML(entry.name)} falls ${entry.feet} feet (${entry.amount} ${escapeHTML(state.areaFall.type)})`).join("; ")}.</p>` }); } catch (_) {}
+    await postSplitSummary(state, caster, fell, list => `<p><strong>${escapeHTML(state.spellName)}</strong>: ${list.map(entry => `${escapeHTML(entry.name)} falls ${entry.feet} feet (${entry.amount} ${escapeHTML(state.areaFall.type)})`).join("; ")}.</p>`);
     return { status: "fallen", fell };
 }
 
 /** Massacre's backlash: none of the card's creatures died — the flat damage to each living one (level-excluded too) and to the caster. */
-async function applyBacklash(state) {
+export async function applyBacklash(state) {
     const isDead = actor => !actor || Number(actor.hitPoints?.value ?? actor.system?.attributes?.hp?.value ?? 1) <= 0 || !!actor.hasCondition?.("dead") || !!actor.statuses?.has?.("dead");
     const entries = [];
     for (const target of state.targets.filter(target => !target.excluded)) entries.push({ target, ...(await resolveTargetDocuments(target)) });
@@ -1258,12 +1281,13 @@ async function applyBacklash(state) {
     const hit = [];
     const deal = async (actor, token, formula) => {
         const roll = await new DamageRoll(formula).evaluate();
-        await actor.applyDamage({ damage: roll, token: token?.object ?? token ?? undefined, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
-        hit.push({ name: actor.name, amount: roll.total });
+        await applyDamageKeepingHidden(actor, { damage: roll, token: token?.object ?? token ?? undefined, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
+        const document = token?.document ?? token ?? null;
+        hit.push({ name: document?.name || actor.name, hidden: tokenHidden(document), amount: roll.total });
     };
     for (const { actor, token } of entries) if (actor && actor.modeOfBeing === "living" && !isDead(actor)) await deal(actor, token, state.backlash.formula);
     if (caster) await deal(caster, caster.getActiveTokens?.()[0]?.document ?? null, state.backlash.caster);
-    try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: caster }), content: `<p><strong>${escapeHTML(state.spellName)}</strong> killed no one: it turns back — ${hit.map(entry => `${escapeHTML(entry.name)} ${entry.amount}`).join(", ")}.</p>` }); } catch (_) {}
+    await postSplitSummary(state, caster, hit, list => `<p><strong>${escapeHTML(state.spellName)}</strong> killed no one: it turns back — ${list.map(entry => `${escapeHTML(entry.name)} ${entry.amount}`).join(", ")}.</p>`);
     return { status: "backlash", hit };
 }
 
@@ -4352,7 +4376,7 @@ export class BasicSaveRuntime {
                 if (note.duration?.value != null || !note.duration?.valueRoll || target.noteRounds?.[noteIndex] != null) continue;
                 const roll = await new Roll(note.duration.valueRoll).evaluate();
                 target.noteRounds = { ...(target.noteRounds ?? {}), [noteIndex]: Math.max(1, roll.total) };
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: actors[targetIndex] }), flavor: `${escapeHTML(state.spellName)}: ${escapeHTML(target.name)}'s rounds (${note.duration.valueRoll})` }); } catch (_) {}
+                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: actors[targetIndex] }), flavor: `${escapeHTML(state.spellName)}: ${escapeHTML(target.name)}'s rounds (${note.duration.valueRoll})` }, targetRollMode(target)); } catch (_) {}
             }
         }
         const noteSources = state.targets.map(target => targetParticipates(target)
@@ -4384,7 +4408,7 @@ export class BasicSaveRuntime {
                     const previous = target.conditionOverrides[index];
                     target.conditionOverrides[index] = { original: { ...(previous?.original ?? {}), duration: clone(condition.duration) },
                         changes: { ...(previous?.changes ?? {}), duration: { ...clone(condition.duration), value: rounds, valueRoll: undefined } }, userId: game.user.id, rolledDuration: condition.duration.valueRoll };
-                    try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: actors[state.targets.indexOf(target)] }), flavor: `${escapeHTML(state.spellName)}: ${escapeHTML(target.name)}'s ${escapeHTML(condition.name ?? condition.slug)} rounds (${condition.duration.valueRoll})` }); } catch (_) {}
+                    try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: actors[state.targets.indexOf(target)] }), flavor: `${escapeHTML(state.spellName)}: ${escapeHTML(target.name)}'s ${escapeHTML(condition.name ?? condition.slug)} rounds (${condition.duration.valueRoll})` }, targetRollMode(target)); } catch (_) {}
                 }
                 // "… Clumsy 1 (or increasing its clumsy condition by 1 if it is already clumsy)": one more than the creature has now.
                 if (condition.increment && Number.isInteger(condition.value)) {
@@ -4401,7 +4425,7 @@ export class BasicSaveRuntime {
                 target.conditionOverrides ??= {};
                 const previous = target.conditionOverrides[index];
                 target.conditionOverrides[index] = { ...(previous ?? {}), original: { ...(previous?.original ?? {}), value: null }, changes: { ...(previous?.changes ?? {}), value: Math.max(1, roll.total) }, userId: game.user.id, rolled: condition.valueRoll };
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: actors[state.targets.indexOf(target)] }), flavor: `${escapeHTML(state.spellName)}: ${escapeHTML(target.name)}'s ${escapeHTML(condition.name ?? condition.slug)} value (${condition.valueRoll})` }); } catch (_) {}
+                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: actors[state.targets.indexOf(target)] }), flavor: `${escapeHTML(state.spellName)}: ${escapeHTML(target.name)}'s ${escapeHTML(condition.name ?? condition.slug)} value (${condition.valueRoll})` }, targetRollMode(target)); } catch (_) {}
             }
         }
         const conditionSources = state.targets.map((target, index) =>
@@ -5959,7 +5983,7 @@ export class BasicSaveRuntime {
     // whispered to the GMs, the caster's owners and those rows' owners: each rolls their own save there, sent to the GM's card by its cast id.
     // No totals, no hidden creature's row or name; the GMs keep every control on the real card.)
     async #updateMirror(card, state) {
-        const isHidden = target => target.hidden || (() => { try { return !!(target.tokenUuid && fromUuidSync(target.tokenUuid)?.hidden); } catch (_) { return false; } })();
+        const isHidden = targetHiddenNow;
         const shown = (state.targets ?? []).filter(target => !isHidden(target));
         const existing = state.mirrorId ? game.messages.get(state.mirrorId) : null;
         if (!shown.length) { if (existing) await existing.delete().catch(() => null); return; }
