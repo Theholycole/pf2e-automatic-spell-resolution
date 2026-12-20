@@ -81,3 +81,9 @@ test("the players' copy: each row and its secondary projected — no totals, no 
   const row = mirrorRow({ id: 'hero', name: 'Hero', degree: 'failure', saveTotal: 12345, saveNatural: 7, privateSentinel: 'S', reviewRequired: true, hpBefore: 30, secondary: { followUpId: 'f', degree: 'success', saveTotal: 999, reviewRequired: true } });
   assert.deepEqual(row, { id: 'hero', name: 'Hero', degree: 'failure', secondary: { followUpId: 'f', degree: 'success' } });
 });
+
+test("the players' copy keeps an answered GM question's value (not who answered)", () => {
+  const row = mirrorRow({ id: 'hero', name: 'Hero', attackAdjustment: { status: 'answered', value: 2, label: '+2', userId: 'gm' } });
+  assert.deepEqual(row.attackAdjustment, { status: 'answered', value: 2, label: '+2' });
+  for (const key of ['cardSaveModifier', 'traitSaveBonus', 'traits', 'shapeRiders']) assert.ok(MIRROR_FIELDS.includes(key), key);
+});

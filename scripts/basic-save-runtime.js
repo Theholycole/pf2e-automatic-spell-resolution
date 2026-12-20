@@ -1267,14 +1267,16 @@ async function applyBacklash(state) {
 
 // What the players' copy of a GM-only save card may hold (#updateMirror): renderCard's fields, an owner's rollSave's, and the spell's lookup.
 // (Batch 13: a row on the players' copy — who, its degree, its revisions and what an owner's roll reads; no totals, GM review or results.)
-export const MIRROR_TARGET_FIELDS = Object.freeze(["id", "actorUuid", "tokenUuid", "name", "mode", "level", "traits", "excluded", "revision", "eligible", "confirmation", "degreeAdjustment", "degree", "rolledDegree", "degreeOverride", "rollRevision", "reroll", "supportsHeroPoints", "applicationStatus", "shapeHalf", "secondaryOf"]);
+export const MIRROR_TARGET_FIELDS = Object.freeze(["id", "actorUuid", "tokenUuid", "name", "mode", "level", "traits", "excluded", "revision", "eligible", "eligibilityReason", "confirmation", "degreeAdjustment", "degree", "rolledDegree", "degreeOverride", "rollRevision", "reroll", "supportsHeroPoints", "applicationStatus", "shapeHalf", "secondaryOf", "honedAttack"]);
 export const MIRROR_SECONDARY_FIELDS = Object.freeze(["followUpId", "degree", "rollRevision", "reroll"]);
 export function mirrorRow(target) {
     const row = Object.fromEntries(MIRROR_TARGET_FIELDS.filter(key => target[key] !== undefined).map(key => [key, clone(target[key])]));
+    // (Batch 14: a GM question's answer the roll needs — its status and value, not who answered.)
+    if (target.attackAdjustment) row.attackAdjustment = { status: target.attackAdjustment.status, ...(target.attackAdjustment.value !== undefined ? { value: target.attackAdjustment.value } : {}), ...(target.attackAdjustment.label ? { label: target.attackAdjustment.label } : {}) };
     row.secondary = target.secondary ? Object.fromEntries(MIRROR_SECONDARY_FIELDS.filter(key => target.secondary[key] !== undefined).map(key => [key, clone(target.secondary[key])])) : null;
     return row;
 }
-export const MIRROR_FIELDS = Object.freeze(["spellName", "status", "castId", "castRank", "dc", "saveStatistic", "saveIsBasic", "saveChoice", "outcomes", "damage", "dataNotes", "reminders", "lost", "bolster", "traitVariant", "targetUpgrade", "shapeHone", "attackAdjustment", "attackBonus", "attackDefense", "attackNumber", "sharedMultipleAttackPenalty", "overlayIds", "shapeMessageId", "sourceMessageId", "sourceActorUuid", "sourceItemUuid", "originalSpellSource", "recoverySource", "areaFall", "gmOnly"]);
+export const MIRROR_FIELDS = Object.freeze(["spellName", "status", "castId", "castRank", "dc", "saveStatistic", "saveIsBasic", "saveChoice", "outcomes", "damage", "dataNotes", "reminders", "lost", "bolster", "traitVariant", "targetUpgrade", "shapeHone", "attackAdjustment", "attackBonus", "attackDefense", "attackNumber", "sharedMultipleAttackPenalty", "overlayIds", "shapeMessageId", "sourceMessageId", "sourceActorUuid", "sourceItemUuid", "originalSpellSource", "recoverySource", "areaFall", "gmOnly", "cardSaveModifier", "traitSaveBonus", "traits", "shapeRiders", "saveTraits"]);
 function stateFromCard(card) {
     return clone(card?.getFlag(MODULE_ID, "basicSaveState") ?? card?.flags?.[MODULE_ID]?.basicSaveState ?? card?.flags?.[MODULE_ID]?.basicSaveMirror ?? null);
 }

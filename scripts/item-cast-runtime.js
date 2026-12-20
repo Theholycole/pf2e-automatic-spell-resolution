@@ -385,9 +385,9 @@ async function expendNow(actor, weapon, storedId) {
     const held = stored(actor, weapon);
     if (!held) throw new Error(`${weapon?.name ?? "The weapon"} holds no spell.`);
     // (A storage card for a spell since replaced: refused, the new spell untouched.)
-    // (A quarantined orphan: the GM may clear it from any of the weapon's cards.)
-    const orphan = quarantined(held) && game.user?.isGM;
-    if (!orphan && storedId !== undefined && (held.storedId ?? null) !== storedId) throw new Error(`${weapon.name} holds a different spell now than this card stored; nothing was expended.`);
+    // (Batch 14: a quarantined orphan only through its own recovery button — no older card clears it.)
+    if (quarantined(held) && (held.storedId ?? null) !== storedId) throw new Error(`${weapon.name} holds an orphaned spell; only its GM recovery button clears it.`);
+    if (storedId !== undefined && (held.storedId ?? null) !== storedId) throw new Error(`${weapon.name} holds a different spell now than this card stored; nothing was expended.`);
     if (!(await emptyWeapon(actor, weapon, held, "expended"))) throw new Error(`${weapon.name}'s stored spell couldn't be cleared; nothing was expended.`);
     QUARANTINE.delete(held.storedId);
     await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>Spell Reservoir</strong> (Safe Release): ${escapeHTML(held.name)} is expended harmlessly; ${escapeHTML(weapon.name)} can hold a new spell.</p>` });
