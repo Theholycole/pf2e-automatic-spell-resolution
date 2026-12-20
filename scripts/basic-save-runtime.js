@@ -196,7 +196,7 @@ function snapshotTargets(targets, constraints, degreeAdjustment = null, dualMode
             actorUuid: actor.uuid,
             tokenUuid: token?.uuid ?? null,
             // (2026-12-20, Astra's Spell review 1: a GM-hidden token is unnamed on the cards everyone sees; the GMs get its name apart.)
-            name: token?.hidden ? "An unseen creature" : actor.name,
+            name: actor.name,
             ...(token?.hidden ? { hidden: true } : {}),
             level: Number(actor.level ?? actor.system?.details?.level?.value ?? 0),
             // (Its traits, for a row's note on a creature with a trait: Silver Spear's tether on a fiend.)
@@ -2057,6 +2057,15 @@ function healBackHTML(state) {
         <button type="button" class="pf2e-auto-save-button" data-save-action="heal-back" data-message-id="${escapeHTML(state.messageId)}">Heal the targeted creature</button></div>`;
 }
 
+const heroPointJobs = new Map();
+function heroPointQueue(key, work) {
+    const run = (heroPointJobs.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+    heroPointJobs.set(key, run);
+    run.finally(() => { if (heroPointJobs.get(key) === run) heroPointJobs.delete(key); }).catch(() => {});
+    return run;
+}
+const gmUserIds = () => { const users = game.users?.contents ?? [...(game.users ?? [])]; return users.filter(user => user.isGM).map(user => user.id); };
+
 // (2026-12-20, Astra's Spell review 10: a follow-up — a pop, chained saves, an area's follow-up, a wave — marked used before it starts, and
 // opened again when its start fails or is called off, so it isn't spent on nothing.)
 async function reopenOnFailure(start, reopen) {
@@ -2773,18 +2782,16 @@ export class BasicSaveRuntime {
                 target.itemHit = `${itemHit.itemName}'s hit`;
             }
         }
+        // (2026-12-20, Astra's Spell reviews 1 and batch 9: a cast at a GM-hidden creature is the GMs' — its card, its rows, totals and
+        // identifiers, its result card — from the start, since a whispered message isn't sent to the others; the GM rolls and applies it.)
+        if (state.targets.some(target => target.hidden)) state.gmOnly = true;
         const card = await ChatMessage.create({
             speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
             content: `<section class="pf2e-auto-runtime-card"><p>Preparing ${escapeHTML(plan.source.name)}…</p></section>`,
+            ...(state.gmOnly ? { whisper: gmUserIds() } : {}),
             flags: { [MODULE_ID]: { kind: "save-resolution", basicSaveState: state } }
         });
         state.messageId = card.id;
-        const unseen = state.targets.filter(target => target.hidden);
-        if (unseen.length) try {
-            const names = await Promise.all(unseen.map(async target => (await fromUuid(target.actorUuid).catch(() => null))?.name ?? "?"));
-            await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), whisper: game.users.filter(user => user.isGM).map(user => user.id),
-                content: `<p><strong>${escapeHTML(plan.source.name)}</strong>: the unseen creatures on its card are ${names.map(escapeHTML).join(", ")} (GMs only).</p>` });
-        } catch (_) {}
         try { await this.#updateCard(card, state); }
         catch (error) {
             await card.delete().catch(() => {});
@@ -5842,7 +5849,7 @@ export class BasicSaveRuntime {
                 const controlled = state.targets.filter(target => targetParticipates(target) && state.controls.degrees.includes(target.degree));
                 if (controlled.length) try {
                     const message = await postControlsCard({ controls: state.controls, spellName: state.spellName, itemUuid: state.sourceItemUuid, sourceActorUuid: state.sourceActorUuid,
-                        castRank: state.castRank, castId: state.castId, targets: controlled.map(target => target.name) });
+                        castRank: state.castRank, castId: state.castId, targets: controlled.map(target => target.name), ...(state.gmOnly ? { whisper: gmUserIds() } : {}) });
                     state.controlsMessageId = message.id;
                     await this.#updateCard(card, state);
                 } catch (error) { console.warn(`${MODULE_ID} | The controls card could not be posted.`, error); }
@@ -5851,6 +5858,7 @@ export class BasicSaveRuntime {
                 try {
                     const resultCard = await ChatMessage.create({
                         speaker: ChatMessage.getSpeaker({ actor: await fromUuid(state.sourceActorUuid) }),
+                        ...(state.gmOnly ? { whisper: gmUserIds() } : {}),
                         content: renderResultCard(state),
                         flags: { [MODULE_ID]: { kind: "save-resolution-result", saveResult: {
                             schema: SAVE_SCHEMA,
@@ -5923,8 +5931,11 @@ export class BasicSaveRuntime {
     }
 
     async #updateCard(card, state) {
+        // (A target the GM hid since: the card becomes the GMs' too.)
+        if (!state.gmOnly && state.targets.some(target => target.tokenUuid && (() => { try { return fromUuidSync(target.tokenUuid)?.hidden; } catch (_) { return false; } })())) state.gmOnly = true;
         await card.update({
             content: (state.reviewRequired ? damageTotalHTML(state) : "") + renderCard(state),
+            ...(state.gmOnly ? { whisper: gmUserIds() } : {}),
             [`flags.${MODULE_ID}.basicSaveState`]: clone(state)
         });
     }
@@ -5960,16 +5971,24 @@ export class BasicSaveRuntime {
                 throw new Error(`${target.name}: the submitting user cannot roll this ${roller === actor ? "actor's save" : "spell attack"}.`);
             }
             // A Hero Point reroll: of the check still on the card, once, and paid here before it counts (a refused payment: not recorded).
+            // (Batch 9: one actor's points paid one at a time across every cast — read fresh inside — and given back if the result then
+            // isn't kept on the card.)
+            let paid = false;
             if (payload.heroPoint) {
                 if (saveRecord.heroRerolled) throw new Error(`${target.name}: this save was already rerolled with a Hero Point.`);
                 if (Number(payload.rerolledRevision) !== Number(saveRecord.rollRevision ?? 0)) throw new Error(`${target.name}: the save changed before the Hero Point reroll; no point was spent.`);
-                const points = Number(actor.getResource?.("hero-points")?.value ?? 0);
-                if (points < 1 || typeof actor.updateResource !== "function") throw new Error(`${target.name} has no Hero Point available.`);
-                await actor.updateResource("hero-points", points - 1);
-                if (Number(actor.getResource?.("hero-points")?.value ?? points) !== points - 1) throw new Error(`${target.name}: the Hero Point couldn't be spent; the reroll doesn't count.`);
+                await heroPointQueue(actor.uuid, async () => {
+                    const points = Number(actor.getResource?.("hero-points")?.value ?? 0);
+                    if (points < 1 || typeof actor.updateResource !== "function") throw new Error(`${target.name} has no Hero Point available.`);
+                    await actor.updateResource("hero-points", points - 1);
+                    if (Number(actor.getResource?.("hero-points")?.value ?? points) !== points - 1) throw new Error(`${target.name}: the Hero Point couldn't be spent; the reroll doesn't count.`);
+                });
+                paid = true;
             }
+            let result;
+            try {
             const recorder = stage === "secondary" ? recordSecondarySave : recordProvisionalSave;
-            const result = recorder(state, target.id, {
+            result = recorder(state, target.id, {
                 degree: payload.degree,
                 messageId: null,
                 timestamp: Date.now(),
@@ -6002,6 +6021,11 @@ export class BasicSaveRuntime {
                 status: result.status
             });
             await this.#updateCard(card, state);
+            } catch (error) {
+                // (The result not kept: the point back, once.)
+                if (paid) await heroPointQueue(actor.uuid, async () => actor.updateResource("hero-points", Number(actor.getResource?.("hero-points")?.value ?? 0) + 1)).catch(() => null);
+                throw error;
+            }
             if (result.status === "manual-review") {
                 globalThis.ui?.notifications?.warn(`${state.spellName}: ${state.reviewReason} Correct the result manually.`);
             }

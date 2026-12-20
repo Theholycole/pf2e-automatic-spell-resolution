@@ -196,11 +196,11 @@ export function incarnatePartHTML(phase) {
  * A spell's controls card (Puppet Strings' forced Strike and Stride), posted when its save card finishes with a row that gives them: the same
  * buttons as an incarnate's card, each pressed while the spell lasts.
  */
-export async function postControlsCard({ controls, spellName, itemUuid, sourceActorUuid, castRank, castId, targets }) {
+export async function postControlsCard({ controls, spellName, itemUuid, sourceActorUuid, castRank, castId, targets, whisper = null }) {
     const caster = await fromUuid(sourceActorUuid);
     const content = `<h3>${escapeHTML(spellName)} — ${escapeHTML(controls.label)}</h3><p>For ${targets.map(name => `<strong>${escapeHTML(name)}</strong>`).join(", ")}, while the spell lasts.</p>`
         + controls.parts.map(part => incarnatePartHTML(part)).join("");
-    return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: caster }), content,
+    return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: caster }), content, ...(whisper ? { whisper } : {}),
         flags: { [MODULE_ID]: { kind: "incarnate", castInstanceId: castId, incarnate: { itemUuid, sourceActorUuid, castRank, spellName, used: [], choice: null, source: "controls" } } } });
 }
 
