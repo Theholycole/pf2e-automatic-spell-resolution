@@ -30,8 +30,9 @@ const TARGET_SAVE_ACTIONS = new Set(["roll-save", "hero-reroll"]);
 
 /** "gm", "caster", "target" or "hidden" for this user and button. */
 export function saveButtonRole(button, card, user) {
-    if (user?.isGM) return "gm";
-    const state = card?.getFlag?.("pf2e-automatic-resolution", "basicSaveState");
+    const state = card?.getFlag?.("pf2e-automatic-resolution", "basicSaveState") ?? card?.flags?.["pf2e-automatic-resolution"]?.basicSaveMirror;
+    // (The players' copy of a GM-only card: the GMs use the real one.)
+    if (user?.isGM) return state?.mirrorOf ? "hidden" : "gm";
     if (!state) return "hidden";
     const action = button.dataset.saveAction;
     const owns = uuid => { try { const doc = uuid ? fromUuidSync(uuid) : null; return !!doc?.testUserPermission?.(user, "OWNER"); } catch (_) { return false; } };

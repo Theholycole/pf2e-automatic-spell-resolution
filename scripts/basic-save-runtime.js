@@ -1266,7 +1266,7 @@ async function applyBacklash(state) {
 }
 
 function stateFromCard(card) {
-    return clone(card?.getFlag(MODULE_ID, "basicSaveState") ?? card?.flags?.[MODULE_ID]?.basicSaveState ?? null);
+    return clone(card?.getFlag(MODULE_ID, "basicSaveState") ?? card?.flags?.[MODULE_ID]?.basicSaveState ?? card?.flags?.[MODULE_ID]?.basicSaveMirror ?? null);
 }
 
 /** This client's user owns the cast's caster and may edit its save card (the card is theirs: their own Prepare made it). */
@@ -5938,6 +5938,30 @@ export class BasicSaveRuntime {
             ...(state.gmOnly ? { whisper: gmUserIds() } : {}),
             [`flags.${MODULE_ID}.basicSaveState`]: clone(state)
         });
+        if (state.gmOnly) await this.#updateMirror(card, state).catch(error => console.warn(`${MODULE_ID} | The players' copy of ${state.spellName}'s card couldn't be updated.`, error));
+    }
+
+    // (2026-12-20, Astra's batch 10/11 standards 1: a GM-only card with targets the players can see — their rows, and only those, on a copy
+    // whispered to the GMs, the caster's owners and those rows' owners: each rolls their own save there, sent to the GM's card by its cast id.
+    // No totals, no hidden creature's row or name; the GMs keep every control on the real card.)
+    async #updateMirror(card, state) {
+        const isHidden = target => target.hidden || (() => { try { return !!(target.tokenUuid && fromUuidSync(target.tokenUuid)?.hidden); } catch (_) { return false; } })();
+        const shown = (state.targets ?? []).filter(target => !isHidden(target));
+        const existing = state.mirrorId ? game.messages.get(state.mirrorId) : null;
+        if (!shown.length) { if (existing) await existing.delete().catch(() => null); return; }
+        const owners = uuid => { try { const doc = uuid ? fromUuidSync(uuid) : null; return activeUsers().concat(game.users?.contents ?? []).filter(user => !user.isGM && doc?.testUserPermission?.(user, "OWNER")).map(user => user.id); } catch (_) { return []; } };
+        const whisper = [...new Set([...gmUserIds(), ...owners(state.sourceActorUuid), ...shown.flatMap(target => owners(target.actorUuid))])];
+        const mirror = existing ?? await ChatMessage.create({ speaker: card.speaker, whisper, content: `<section class="pf2e-auto-runtime-card"><p>${escapeHTML(state.spellName)}…</p></section>`, flags: { [MODULE_ID]: { kind: "save-resolution-mirror", mirrorOf: card.id } } });
+        if (!existing) {
+            state.mirrorId = mirror.id;
+            await card.update({ [`flags.${MODULE_ID}.basicSaveState.mirrorId`]: mirror.id });
+        }
+        const view = clone(state);
+        view.targets = clone(shown);
+        view.messageId = mirror.id;
+        view.mirrorOf = card.id;
+        delete view.reviewRequired;
+        await mirror.update({ content: renderCard(view), whisper, [`flags.${MODULE_ID}.basicSaveMirror`]: view });
     }
 
     async #acceptInlineSave(payload) {

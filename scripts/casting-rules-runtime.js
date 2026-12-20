@@ -345,10 +345,22 @@ async function runCastingRuleOnce(message, button, data) {
         return { kept, refunded: (await refundSlot(actor, spell, castRankOf(cast), name))?.status ?? null };
     }
     if (data.rule === "communal") {
-        const targetToken = [...game.user.targets][0];
+        // (Batch 11: the heal's record asked about first, then exactly one target read and checked — after the dialog, so a target changed
+        // during it is the one checked.)
+        if (cast.getFlag(MODULE_ID, "spellLost")) throw new Error("The heal was lost; Communal Healing doesn't apply.");
+        const healed = cast.getFlag(MODULE_ID, "castTargets") ?? [];
+        if (healed.length > 1) throw new Error("Communal Healing needs a Heal on a single creature.");
+        if (!healed.length) {
+            const pending = [...game.user.targets][0]?.actor?.name ?? "the creature you target";
+            const ok = await foundry.applications.api.DialogV2.confirm({ window: { title: "Communal Healing" }, content: `<p>The heal's own target isn't recorded. Is ${escapeHTML(pending)} a different creature from the one the heal targeted?</p>` }).catch(() => false);
+            if (!ok) throw new Error("Communal Healing: not confirmed.");
+        }
+        const picked = [...game.user.targets];
+        if (picked.length !== 1) throw new Error(picked.length ? "Communal Healing heals one creature: target just one." : "Target the creature to heal.");
+        const targetToken = picked[0];
         const target = targetToken?.actor;
         if (!target) throw new Error("Target the creature to heal.");
-        // (Batch 10: within the heal's range of its caster, on the same floor; a living creature by the shared reading; willing — on the
+        // (Batch 10: within the heal's range of its caster, on the same floor; a living creature by the shared reading only; willing — on the
         // caster's side, or the GM says so.)
         const casterToken = cast.token?.object ?? cast.token ?? cast.actor?.getActiveTokens?.(true, true)?.[0] ?? null;
         const range = Number(String(cast.item?.system?.range?.value ?? "30").match(/\d+/)?.[0] ?? 30);
@@ -357,18 +369,8 @@ async function runCastingRuleOnce(message, button, data) {
         if (!vitalityOf(target).living) throw new Error(`${target.name} isn't a living creature.`);
         const side = token => token?.document?.disposition ?? token?.disposition;
         if (side(targetToken) !== side(casterToken) && !game.user.isGM) throw new Error(`${target.name} isn't on the caster's side; the GM decides whether it's willing.`);
-        if (!(cast.getFlag(MODULE_ID, "castTargets") ?? []).length) {
-            const ok = await foundry.applications.api.DialogV2.confirm({ window: { title: "Communal Healing" }, content: `<p>The heal's own target isn't recorded. Is ${escapeHTML(target.name)} a different creature from the one the heal targeted?</p>` }).catch(() => false);
-            if (!ok) throw new Error("Communal Healing: not confirmed.");
-        }
-        if (cast.getFlag(MODULE_ID, "spellLost")) throw new Error("The heal was lost; Communal Healing doesn't apply.");
         // ("another" creature: not the heal's own target.)
-        const healed = cast.getFlag(MODULE_ID, "castTargets") ?? [];
-        if (healed.length > 1) throw new Error("Communal Healing needs a Heal on a single creature.");
         if (healed.some(uuid => uuid === target.uuid || uuid === targetToken.document?.uuid)) throw new Error(`${target.name} is the heal's own target; target another creature.`);
-        // ("another willing living creature": not undead or a construct.)
-        const traits = target.traits ?? new Set(target.system?.traits?.value ?? []);
-        if (["undead", "construct"].some(trait => traits.has?.(trait) ?? [...traits].includes(trait))) throw new Error(`${target.name} isn't a living creature.`);
         await target.applyDamage({ damage: -Number(data.rank), token: target.getActiveTokens?.(true, true)?.[0], skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
         try { await ChatMessage.create({ speaker: cast.speaker, content: `<p><strong>Communal Healing</strong>: ${escapeHTML(target.name)} regains ${Number(data.rank)} Hit Points.</p>` }); } catch (_) {}
         return { healed: target.name, amount: Number(data.rank) };
