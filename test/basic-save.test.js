@@ -16,7 +16,7 @@ import {
     requiredOutcomeDamageRolls,
     validateActorTarget
 } from "../scripts/basic-save-core.js";
-import { BasicSaveRuntime } from "../scripts/basic-save-runtime.js";
+import { BasicSaveRuntime, mirrorRow } from "../scripts/basic-save-runtime.js";
 import { BASIC_SAVE_PREPARE_ACTION, claimNativeSpellSaveButton, refreshSaveButtonAuthority } from "../scripts/chat-card-controls.js";
 import { MODULE_ID } from "../scripts/effect-runtime.js";
 
@@ -645,6 +645,18 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     assert.equal(started.card.getFlag(MODULE_ID, "basicSaveState").targets[0].degree, "success");
     assert.equal(target.heroPoints, 0);
     assert.equal(messages.length, messageCountBeforeSave);
+    // (UI sweep 12-21: a spent Hero Point reroll — no second button, refused before any roll, carried to the players' copy.)
+    const rerolled = started.card.getFlag(MODULE_ID, "basicSaveState").targets[0];
+    assert.equal(rerolled.heroRerolled, true);
+    target.heroPoints = 1;
+    const rollsBeforeSecond = saveRolls;
+    await assert.rejects(reloadedRuntime.rollSave(started.card, state.targets[0].id, { heroPoint: true }), /already rerolled with a Hero Point/);
+    assert.equal(saveRolls, rollsBeforeSecond);
+    assert.equal(target.heroPoints, 1);
+    target.heroPoints = 0;
+    assert.match(String(started.card.content), /data-save-action="roll-save"/);
+    assert.doesNotMatch(String(started.card.content), /data-save-action="hero-reroll"/);
+    assert.equal(mirrorRow(rerolled).heroRerolled, true);
 
     const applied = await reloadedRuntime.apply(started.card, { skipConfirmation: true });
     assert.equal(applied.status, "applied");

@@ -1316,8 +1316,8 @@ export async function applyBacklash(state) {
 
 // What the players' copy of a GM-only save card may hold (#updateMirror): renderCard's fields, an owner's rollSave's, and the spell's lookup.
 // (Batch 13: a row on the players' copy — who, its degree, its revisions and what an owner's roll reads; no totals, GM review or results.)
-export const MIRROR_TARGET_FIELDS = Object.freeze(["id", "actorUuid", "tokenUuid", "name", "mode", "level", "traits", "excluded", "revision", "eligible", "eligibilityReason", "confirmation", "degreeAdjustment", "degree", "rolledDegree", "degreeOverride", "rollRevision", "reroll", "supportsHeroPoints", "applicationStatus", "shapeHalf", "secondaryOf", "honedAttack"]);
-export const MIRROR_SECONDARY_FIELDS = Object.freeze(["followUpId", "degree", "rollRevision", "reroll"]);
+export const MIRROR_TARGET_FIELDS = Object.freeze(["id", "actorUuid", "tokenUuid", "name", "mode", "level", "traits", "excluded", "revision", "eligible", "eligibilityReason", "confirmation", "degreeAdjustment", "degree", "rolledDegree", "degreeOverride", "rollRevision", "reroll", "supportsHeroPoints", "applicationStatus", "shapeHalf", "secondaryOf", "honedAttack", "heroRerolled"]);
+export const MIRROR_SECONDARY_FIELDS = Object.freeze(["followUpId", "degree", "rollRevision", "reroll", "heroRerolled"]);
 export function mirrorRow(target) {
     const row = Object.fromEntries(MIRROR_TARGET_FIELDS.filter(key => target[key] !== undefined).map(key => [key, clone(target[key])]));
     // (Batch 14: a GM question's answer the roll needs — its status and value, not who answered.)
@@ -2212,7 +2212,7 @@ function renderCard(state) {
                 title="Shift-click toggles PF2e's save dialog."
                 ${target.applicationStatus !== "pending" || !collecting ? "disabled" : ""}>
                 <i class="fa-solid fa-dice-d20"></i> ${state.saveStatistic === "strike" ? (target.degree ? "Read Strike Again" : "Read Strike Result") : state.saveStatistic === "spell-attack" || state.shapeHone ? (target.degree ? "Roll Attack Again" : "Roll Spell Attack") : target.degree ? "Roll Save Again" : `Roll ${escapeHTML(state.saveChoice?.length ? `${state.saveChoice.join(" or ")} (better)` : state.saveStatistic)} Save`}
-            </button>${target.supportsHeroPoints && target.degree && collecting && !primaryIsAttack(state) ? `<button type="button" class="pf2e-auto-save-button"
+            </button>${target.supportsHeroPoints && target.degree && !target.heroRerolled && collecting && !primaryIsAttack(state) ? `<button type="button" class="pf2e-auto-save-button"
                 data-save-action="hero-reroll" data-message-id="${escapeHTML(state.messageId)}" data-target-id="${escapeHTML(target.id)}" data-save-stage="primary">
                 <i class="fa-solid fa-circle-h"></i> Hero Point Reroll
             </button>` : ""}${target.secondary ? `<div class="pf2e-auto-secondary-save"><strong>Secondary ${escapeHTML(secondarySaveForTarget(state, target)?.check?.statistic ?? "")} save</strong>
@@ -2221,7 +2221,7 @@ function renderCard(state) {
                     data-message-id="${escapeHTML(state.messageId)}" data-target-id="${escapeHTML(target.id)}" data-save-stage="secondary"
                     title="Shift-click toggles PF2e's save dialog." ${target.applicationStatus !== "pending" || !collecting ? "disabled" : ""}>
                     <i class="fa-solid fa-dice-d20"></i> ${target.secondary.degree ? "Roll Secondary Save Again" : "Roll Secondary Save"}
-                </button>${target.supportsHeroPoints && target.secondary.degree && collecting ? `<button type="button" class="pf2e-auto-save-button"
+                </button>${target.supportsHeroPoints && target.secondary.degree && !target.secondary.heroRerolled && collecting ? `<button type="button" class="pf2e-auto-save-button"
                     data-save-action="hero-reroll" data-message-id="${escapeHTML(state.messageId)}" data-target-id="${escapeHTML(target.id)}" data-save-stage="secondary">
                     <i class="fa-solid fa-circle-h"></i> Hero Point Reroll
                 </button>` : ""}</div>` : ""}`}
@@ -4081,6 +4081,8 @@ export class BasicSaveRuntime {
         let heroPoints = null;
         if (heroPoint) {
             if (!saveRecord.degree) throw new Error(`${target.name} must roll this save before using a Hero Point reroll.`);
+            // (UI sweep 12-21: a save already rerolled with a Hero Point — refused before anything is rolled.)
+            if (saveRecord.heroRerolled) throw new Error(`${target.name}: this save was already rerolled with a Hero Point.`);
             heroPoints = actor.getResource?.("hero-points") ?? null;
             if (!heroPoints || Number(heroPoints.value) < 1 || typeof actor.updateResource !== "function") {
                 throw new Error(`${target.name} has no Hero Point available.`);
