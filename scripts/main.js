@@ -1,3 +1,4 @@
+import { isNewTurn, forgetCombat } from "./turn-gate.js";
 import { registerClaims } from "./claims.js";
 import { minionControlOnEnd } from "./minion-control-runtime.js";
 import { d20LimitsFor } from "./d20-clamp.js";
@@ -520,13 +521,13 @@ Hooks.on("createRegion", region => { void shapeAreaFromTemplate(region).catch(er
 Hooks.on("createChatMessage", message => { if (message.flags?.pf2e?.context?.type) void shapeWatchMessage(message).catch(error => notifyError("A wand's watch failed", error)); });
 // (A rule kept for one cast's roll — Sacrificial Spell's d12s — gone with that roll.)
 Hooks.on("createChatMessage", message => { if (message.flags?.pf2e?.context?.type === "damage-roll") void shapeRollSpent(message).catch(error => notifyError("A spellshape's roll rule failed", error)); });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) { void stillInFlames(combat).catch(error => notifyError("A wand's flames failed", error)); void shapeTurnStart(combat).catch(error => notifyError("A wand's turn failed", error)); } });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) { void stillInFlames(combat).catch(error => notifyError("A wand's flames failed", error)); void shapeTurnStart(combat).catch(error => notifyError("A wand's turn failed", error)); } });
 Hooks.on("createItem", item => { if (item.type === "effect") void shapeScaleOnCreate(item).catch(error => notifyError("A wand's duration failed", error)); });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) { void shapeTerrainTurnEnd(combat).catch(error => notifyError("A spellshape's terrain damage failed", error)); void expireShapeTerrain().catch(() => null); } });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) { void shapeTerrainTurnEnd(combat).catch(error => notifyError("A spellshape's terrain damage failed", error)); } if ("turn" in changes || "round" in changes) void expireShapeTerrain().catch(() => null); });
 Hooks.on("updateWorldTime", () => { void expireShapeTerrain().catch(() => null); });
 Hooks.on("renderChatMessageHTML", (message, html) => { if (message.flags?.[MODULE_ID]?.kind === "spellshape-terrain" || message.flags?.[MODULE_ID]?.kind === "spellshape-garland") bindTerrainButtons(message, html); });
 Hooks.on("renderChatMessageHTML", (message, html) => { if (message.flags?.[MODULE_ID]?.kind === "spellshape-card") bindShapeCardButtons(message, html); });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) { void detonateOnTurn(combat).catch(error => notifyError("A spellshape's circle failed", error)); void turnStartShapeHeal(combat).catch(error => notifyError("A wand's healing failed", error)); } });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) { void detonateOnTurn(combat).catch(error => notifyError("A spellshape's circle failed", error)); void turnStartShapeHeal(combat).catch(error => notifyError("A wand's healing failed", error)); } });
 Hooks.on("updateItem", item => { if (item.type === "condition" && item.actor) void syncShapeFollow(item.actor); });
 /** Sacred Covenant: a pact-holder taken to 0 Hit Points stays at 1, then its temporary Hit Points, Wounded and immunity. */
 Hooks.on("preUpdateActor", (actor, changes, options) => { holdCovenant(actor, changes, options); });
@@ -1872,16 +1873,17 @@ Hooks.on("createChatMessage", message => {
 });
 
 // Turn-bound Effects end when PF2e's duration expires them (a turn or round change, or world time passing).
-Hooks.on("updateCombat", (_combat, changes) => {
+Hooks.on("updateCombat", (_combat, changes, options) => {
+    const newTurn = isNewTurn(_combat, changes, options);
     if ("turn" in changes || "round" in changes) void expireTurnBound().catch(error => notifyError("Turn-bound Effect expiry failed", error));
     // (A note's damage as its creature's turn starts: Garden of the Green Man's squeezing vines.)
-    if ("turn" in changes || "round" in changes) void turnStartNoteDamage(_combat).catch(error => notifyError("Turn-start damage failed", error));
+    if (newTurn) void turnStartNoteDamage(_combat).catch(error => notifyError("Turn-start damage failed", error));
     // (A copy's Hit Points lost after its turn: Duplicate Foe, Reanimate Foe.)
-    if ("turn" in changes || "round" in changes) void turnEndHpLoss(_combat).catch(error => notifyError("Turn-end Hit Point loss failed", error));
+    if (newTurn) void turnEndHpLoss(_combat).catch(error => notifyError("Turn-end Hit Point loss failed", error));
     // (A form's recovery as its creature's turn ends: Monstrosity Form's Inexorable.)
-    if ("turn" in changes || "round" in changes) void turnEndRecovery(_combat).catch(error => notifyError("Turn-end recovery failed", error));
+    if (newTurn) void turnEndRecovery(_combat).catch(error => notifyError("Turn-end recovery failed", error));
     // (A glyph's smaller meteor as its creature's turn ends: Metallic Meteorite Glyph.)
-    if ("turn" in changes || "round" in changes) void turnEndSaves(_combat).catch(error => notifyError("Turn-end save failed", error));
+    if (newTurn) void turnEndSaves(_combat).catch(error => notifyError("Turn-end save failed", error));
     if ("round" in changes) void autoToggleNewRound().catch(error => notifyError("First-Strike toggle failed", error));
 });
 // (A curse's situational condition — Mariner's Curse's Slowed at sea —: kept in step with its toggle, its floor condition and the curse itself.)
@@ -1892,6 +1894,7 @@ Hooks.on("deleteItem", item => { if (item?.actor && (item.flags?.[MODULE_ID]?.si
 Hooks.on("updateWorldTime", () => { void sweepItemCastTemps().catch(error => notifyError("Removing an item's temporary spells failed", error)); });
 Hooks.on("deleteCombat", combat => { void sweepItemCastTemps({ combatId: combat?.id ?? null }).catch(error => notifyError("Removing an item's temporary spells failed", error)); });
 Hooks.once("ready", () => { void sweepItemCastTemps().catch(error => notifyError("Removing an item's temporary spells failed", error)); });
+Hooks.on("deleteCombat", combat => forgetCombat(combat));
 Hooks.on("deleteCombat", () => { void expireTurnBound().catch(error => notifyError("Turn-bound Effect expiry failed", error)); });
 Hooks.on("updateWorldTime", () => {
     void expireTurnBound().catch(error => notifyError("Turn-bound Effect expiry failed", error));
@@ -2075,7 +2078,7 @@ Hooks.on("createChatMessage", message => {
     if (message.flags?.pf2e?.casting || message.flags?.pf2e?.context?.type === "spell-cast") void reservoirOnCast(message).catch(error => notifyError("The Spell Reservoir failed", error));
     if (message.flags?.pf2e?.context?.type === "attack-roll") void reservoirOnStrike(message).catch(error => notifyError("The Spell Reservoir failed", error));
 });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) void itemShapeTurnStart(combat).catch(error => notifyError("An item's area failed", error)); });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) void itemShapeTurnStart(combat).catch(error => notifyError("An item's area failed", error)); });
 Hooks.on("createChatMessage", message => {
     if (message.flags?.pf2e?.context?.type || message.flags?.pf2e?.casting) void itemShapeWatchMessage(message).catch(error => notifyError("An item's watch failed", error));
     if (message.flags?.pf2e?.casting || message.flags?.pf2e?.context?.type === "spell-cast") void starChartOnCast(message).catch(error => notifyError("The star chart failed", error));
@@ -2083,7 +2086,7 @@ Hooks.on("createChatMessage", message => {
 // Sorcerer blood magic (blood-magic-runtime.js): its card as a blood magic spell is cast (or Blood Rising used); an unspent spite's temporary Hit Points.
 Hooks.on("createChatMessage", message => { if (message.flags?.pf2e?.casting || message.flags?.pf2e?.origin?.type === "feat") void bloodMagicOnCast(message).catch(error => notifyError("Blood magic failed", error)); });
 Hooks.on("renderChatMessageHTML", (message, html) => { if (["blood-magic", "blood-spite"].includes(message.flags?.[MODULE_ID]?.kind)) bindBloodMagicButtons(message, html); });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) void spiteTurnStart(combat).catch(error => notifyError("Blood magic's spite failed", error)); });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) void spiteTurnStart(combat).catch(error => notifyError("Blood magic's spite failed", error)); });
 // Notes carried out by watching PF2e's messages: Theogeny's critical punishment, Musical Shift's flat and sharp (note-watchers.js).
 Hooks.on("createChatMessage", message => { if (message.flags?.pf2e?.context?.type) void noteWatchMessage(message).catch(error => notifyError("A watched note failed", error)); });
 Hooks.on("pf2e.endTurn", combatant => { void noteWatchEndTurn(combatant).catch(error => notifyError("A watched note failed", error)); });
@@ -2097,7 +2100,7 @@ for (const event of ["createItem", "updateItem"]) Hooks.on(event, item => { if (
 Hooks.on("updateActor", actor => { if (actor?.flags?.[MODULE_ID]?.curseCreature) void curseCreatureSlain(actor).catch(error => notifyError("The curse's ending failed", error)); });
 // Tyrant's Writs: an Explosive undead at 0 Hit Points explodes; a Rotten one hurts the wounded living creatures starting their turns beside it.
 Hooks.on("updateActor", actor => { if ((actor?.itemTypes?.effect ?? []).some(effect => effect.flags?.[MODULE_ID]?.summonBenefit?.kind === "explosive")) void explodeAtZero(actor).catch(error => notifyError("The undead's explosion failed", error)); });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) void rottenTurnStart(combat).catch(error => notifyError("The rotten undead's damage failed", error)); });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) void rottenTurnStart(combat).catch(error => notifyError("The rotten undead's damage failed", error)); });
 // Rude Awakening: what the ally suppressed comes back when the spell's Effect ends, if it would still apply.
 Hooks.on("deleteItem", (item, options) => { if (item?.flags?.[MODULE_ID]?.suppressionSave?.suppressed) void suppressionEnded(item, options).catch(error => notifyError("The suppressed effect's return failed", error)); });
 Hooks.once("ready", () => { void markExistingGmNotes().catch(error => console.warn(`${MODULE_ID} | GM note marking failed.`, error)); });
@@ -2145,7 +2148,7 @@ Hooks.on("createChatMessage", message => {
     void channelSmiteOnStrike(message).catch(error => notifyError("Channel Smite+ failed", error));
 });
 Hooks.on("renderChatMessageHTML", (message, html) => { if (message.flags?.[MODULE_ID]?.kind === "exploit-card") bindExploitButtons(message, html); });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) void exploitAuraTurnStart(combat).catch(error => notifyError("An exploit's aura failed", error)); });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) void exploitAuraTurnStart(combat).catch(error => notifyError("An exploit's aura failed", error)); });
 Hooks.on("createChatMessage", message => { void catalystSporesOnDamage(message).catch(error => notifyError("A catalyst's spores failed", error)); });
 // (PF2e's catalysts beyond the save card: catalyst-runtime.js.)
 Hooks.on("createChatMessage", message => {
@@ -2156,7 +2159,7 @@ Hooks.on("createChatMessage", message => {
 });
 // (A cast resolved — or its lingering area started from the card: "ongoingCastId".)
 Hooks.on("updateChatMessage", (message, changes) => { if (foundry.utils.getProperty(changes, `flags.${MODULE_ID}.resolvedCast`) || foundry.utils.getProperty(changes, `flags.${MODULE_ID}.ongoingCastId`)) void catalystAfterResolve(message).catch(error => notifyError("A catalyst's rider after the spell failed", error)); });
-Hooks.on("updateCombat", (combat, changes) => { if ("turn" in changes || "round" in changes) void catalystTurnStart(combat).catch(error => notifyError("A catalyst's turn rider failed", error)); });
+Hooks.on("updateCombat", (combat, changes, options) => { if (isNewTurn(combat, changes, options)) void catalystTurnStart(combat).catch(error => notifyError("A catalyst's turn rider failed", error)); });
 Hooks.on("updateToken", (token, changes) => { void catalystOnMove(token, changes).catch(error => notifyError("A catalyst's movement rider failed", error)); });
 Hooks.on("deleteItem", item => { void catalystOnEffectEnded(item).catch(error => notifyError("A catalyst's rider as an Effect ended failed", error)); });
 Hooks.on("updateItem", (item, changes) => { if (foundry.utils.getProperty(changes, `flags.${MODULE_ID}.shieldShards.blockedAt`)) void catalystShieldBlocked(item).catch(error => notifyError("A catalyst's shield shards failed", error)); });
