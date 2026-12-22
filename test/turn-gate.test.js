@@ -40,3 +40,9 @@ test("the turn handlers ask the gate, not only whether the turn changed", async 
         assert.match(main.split("\n").find(line => line.includes(`void ${name}(combat)`)), /isNewTurn\(combat, changes, options\)/, name);
     for (const name of ["turnStartNoteDamage", "turnEndHpLoss", "turnEndRecovery", "turnEndSaves"]) assert.match(main, new RegExp(`if \\(newTurn\\) void ${name}\\(`), name);
 });
+
+test("Astra's 12-22 recheck 5: A, B, C played, back to B, A removed, forward to C — C's turn isn't new again", () => {
+    const { to } = fight("reindex");
+    assert.deepEqual([to(1, 0, "a"), to(1, 1, "b"), to(1, 2, "c"), to(1, 1, "b", { direction: -1 }), to(1, 0, "b", {}), to(1, 1, "c")], [true, true, true, false, false, false]);
+    assert.equal(to(2, 0, "b"), true);
+});
