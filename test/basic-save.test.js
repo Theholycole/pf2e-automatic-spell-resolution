@@ -624,8 +624,9 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     assert.equal(messages.length, messageCountBeforeSave);
     assert.match(started.card.content, /19[\s\S]*Failure/);
     const state = started.card.getFlag(MODULE_ID, "basicSaveState");
-    const makeSaveMessage = (messageId, degree, reroll, saveState = state) => ({
+    const makeSaveMessage = (messageId, degree, reroll, saveState = state, author = { id: "gm" }) => ({
         id: messageId,
+        author,
         actor: target,
         timestamp: Date.now() + (reroll ? 2 : 1),
         rolls: [{ degreeOfSuccess: degree }],
@@ -672,6 +673,12 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
         skipConfirmation: true
     });
     const degreeState = degreeStarted.card.getFlag(MODULE_ID, "basicSaveState");
+    // (Re-review 12-22: a save posted by a player who can't roll that creature's save — its card flag copied — isn't recorded.)
+    const priorModify = target.canUserModify;
+    target.canUserModify = () => false;
+    await degreeRuntime.handleSaveMessage(makeSaveMessage("forged-save", "criticalFailure", false, degreeState, { id: "stranger" }));
+    target.canUserModify = priorModify;
+    assert.equal(degreeStarted.card.getFlag(MODULE_ID, "basicSaveState").targets[0].degree ?? null, null);
     await degreeRuntime.handleSaveMessage(makeSaveMessage("degree-save-1", "failure", false, degreeState));
     const degreeApplied = await degreeRuntime.apply(degreeStarted.card, { skipConfirmation: true });
     assert.equal(degreeApplied.status, "applied");
@@ -785,6 +792,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     const syntheticDegrees = ["failure", "criticalFailure"];
     for (const [index, synthetic] of [syntheticA, syntheticB].entries()) {
         await degreeRuntime.handleSaveMessage({
+            author: { id: "gm" },
             id: `synthetic-save-${index}`,
             actor: synthetic,
             timestamp: index + 1,
@@ -836,6 +844,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     await degreeRuntime.rollDamage(mixedDurationStarted.card);
     const mixedDurationState = mixedDurationStarted.card.getFlag(MODULE_ID, "basicSaveState");
     await degreeRuntime.handleSaveMessage({
+        author: { id: "gm" },
         id: "mixed-duration-save",
         actor: syntheticC,
         timestamp: 10,
@@ -874,6 +883,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     for (const [index, synthetic] of [syntheticD, syntheticE].entries()) {
         const degree = index === 0 ? "failure" : "criticalFailure";
         await degreeRuntime.handleSaveMessage({
+            author: { id: "gm" },
             id: `formula-save-${index}`,
             actor: synthetic,
             timestamp: 20 + index,
@@ -887,6 +897,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     formulaState = formulaStarted.card.getFlag(MODULE_ID, "basicSaveState");
     assert.equal(requiredOutcomeDamageRolls(formulaState).length, 2);
     await degreeRuntime.handleSaveMessage({
+        author: { id: "gm" },
         id: "formula-save-reroll",
         actor: syntheticE,
         timestamp: 30,
@@ -923,6 +934,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     await degreeRuntime.rollDamage(mixedStarted.card);
     const mixedState = mixedStarted.card.getFlag(MODULE_ID, "basicSaveState");
     await degreeRuntime.handleSaveMessage({
+        author: { id: "gm" },
         id: "mixed-damage-save",
         actor: syntheticF,
         timestamp: 40,
@@ -1001,6 +1013,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     assert.equal(finalizeState.targets.length, 2);
     for (const [index, synthetic] of [syntheticH, syntheticI].entries()) {
         await degreeRuntime.handleSaveMessage({
+            author: { id: "gm" },
             id: `finalize-save-${index}`,
             actor: synthetic,
             timestamp: 50 + index,
@@ -1052,6 +1065,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     const secondaryState = secondaryStarted.card.getFlag(MODULE_ID, "basicSaveState");
     for (const [index, synthetic] of [syntheticJ, syntheticK].entries()) {
         await degreeRuntime.handleSaveMessage({
+            author: { id: "gm" },
             id: `secondary-primary-save-${index}`,
             actor: synthetic,
             timestamp: 70 + index,
@@ -1072,6 +1086,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
         "each active secondary save should only be labeled in its dedicated panel",
     );
     await degreeRuntime.handleSaveMessage({
+        author: { id: "gm" },
         id: "secondary-primary-reroll-away",
         actor: syntheticK,
         timestamp: 80,
@@ -1084,6 +1099,7 @@ test("basic-save runtime persists a reroll and applies one shared roll by degree
     });
     assert.equal(secondaryStarted.card.getFlag(MODULE_ID, "basicSaveState").targets[1].secondary, null);
     await degreeRuntime.handleSaveMessage({
+        author: { id: "gm" },
         id: "secondary-primary-reroll-back",
         actor: syntheticK,
         timestamp: 81,

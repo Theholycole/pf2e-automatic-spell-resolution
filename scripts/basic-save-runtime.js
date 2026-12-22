@@ -3951,6 +3951,9 @@ export class BasicSaveRuntime {
         if (target.excluded) throw new Error(`${target.name} is excluded from this cast.`);
         if (target.eligible === false) throw new Error(`${target.name} is unaffected: ${target.eligibilityReason}.`);
         if (target.applicationStatus !== "pending") throw new Error(`${target.name}'s result has already been applied.`);
+        // (Re-review 12-22: as the coordinator refuses it — a player's second roll needs a Hero Point.)
+        const recorded = stage === "secondary" ? target.secondary?.degree : target.degree;
+        if (!game.user.isGM && !heroPoint && recorded != null) throw new Error(`${target.name}: this result is already rolled; only the GM can roll it again (or spend a Hero Point).`);
         const { actor, token } = await resolveTargetDocuments(target);
         const sourceActor = await fromUuid(state.sourceActorUuid);
         const sourceSpell = await castSpellDocument(state, sourceActor);
@@ -4229,6 +4232,14 @@ export class BasicSaveRuntime {
         const degree = degreeFromMessage(message);
         const actor = messageActor(message);
         if (!degree || !actor) return;
+        // (Re-review 12-22: a save message counts only from someone who could roll that save — a GM or an owner of the actor —, so a player
+        // can't post another creature's save, with its card flag, and have it recorded.)
+        const authorId = message.author?.id ?? message.user?.id ?? message.user ?? null;
+        const author = (authorId ? game.users?.get?.(authorId) ?? game.users?.contents?.find?.(user => user.id === authorId) : null) ?? message.author ?? null;
+        if (!author || (!author.isGM && !actor.canUserModify?.(author, "update"))) {
+            console.warn(`${MODULE_ID} | Ignored a save posted by someone who can't roll it.`, message);
+            return;
+        }
         await this.#queue(reference.castId, async () => {
             const state = stateFromCard(card);
             const target = state?.targets?.find(candidate => candidate.id === reference.targetId);
@@ -6086,6 +6097,11 @@ export class BasicSaveRuntime {
             const roller = primaryIsAttack(state) && stage === "primary" ? await fromUuid(state.sourceActorUuid) : actor;
             if (!user || (!user.isGM && !roller?.canUserModify?.(user, "update"))) {
                 throw new Error(`${target.name}: the submitting user cannot roll this ${roller === actor ? "actor's save" : "spell attack"}.`);
+            }
+            // (Re-review 12-22: a result on the card is replaced by a player only with a Hero Point — or PF2e's own reroll, read from its message —;
+            // "Roll Again" otherwise is the GM's, to correct a roll.)
+            if (!user.isGM && !payload.heroPoint && saveRecord.degree != null) {
+                throw new Error(`${target.name}: this ${roller === actor ? "save" : "attack"} is already rolled; only the GM can roll it again (or spend a Hero Point).`);
             }
             // A Hero Point reroll: of the check still on the card, once, and paid here before it counts (a refused payment: not recorded).
             // (Batch 9: one actor's points paid one at a time across every cast — read fresh inside — and given back if the result then
