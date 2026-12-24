@@ -7257,3 +7257,8 @@ Compiler rules, plus one reminder kind:
 - “The foam can be removed with N Interact actions, which ends the persistent Y damage.” becomes a `removal` reminder. `inspectDegreeSavePlan` accepts it only on a spell attack with a persistent-linked condition.
 
 Incapacitation on the attack is PF2e's own: `spell.rollAttack` receives the spell and target, and PF2e lowers the degree. See [verification](verification/phase-4-attack-condition-riders.md).
+
+### Rituals from another module (0.13.0)
+
+- **`ritual-handoff.js`:** `api.rituals` (`version: 1`). `read(item)` gives `{ mode }`: `"result"` for the `ritual-degrees` and `ritual-outcome` families, `"note"` for a spell note with a duration, else null. `resolve(item, { sourceActor, degree, castRank, casters, primarySkill, saveDC, targets, secret, key })` runs the ritual on the lead GM's client and returns `{ status: "applied" | "cancelled", mode, degree, castId }`. A note is refused for a failure.
+- **`effect-runtime.js`:** passed-in secondary casters aren't capped, since the ritual's number is its minimum. `gmOnly` whispers the ritual's cards, rolls and saves to the GM.

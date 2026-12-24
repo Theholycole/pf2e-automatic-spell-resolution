@@ -7804,6 +7804,8 @@ export class EffectRuntime {
     async #executeRitualDegrees(itemOrSource, plan, sourceActor, options) {
         const data = plan.resolution.ritualDegrees;
         if (!game.user.isGM) throw new Error(`${plan.source.name}: the GM confirms a ritual's outcome.`);
+        // (A secret ritual: its cards and rolls to the GM only.)
+        const gmCard = options.gmOnly ? { whisper: ChatMessage.getWhisperRecipients("GM").map(user => user.id) } : {}, gmRoll = options.gmOnly ? { rollMode: "gmroll", messageMode: "gm" } : {};
         const labels = { criticalSuccess: "Critical Success", success: "Success", failure: "Failure", criticalFailure: "Critical Failure" };
         const degree = options.degree ?? await foundry.applications.api.DialogV2.wait({ window: { title: `${plan.source.name} — the outcome` },
             content: `<p>The primary check (${escapeHTML(data.primary)}), with the secondary casters' checks applied: which result?</p>`,
@@ -7820,7 +7822,8 @@ export class EffectRuntime {
             secondary = picked;
         }
         secondary = [...new Set(secondary ?? [])].filter(uuid => uuid !== sourceActor.uuid);
-        if (secondary.length > data.secondary.casters) throw new Error(`${plan.source.name}: at most ${data.secondary.casters} secondary caster${data.secondary.casters === 1 ? "" : "s"}.`);
+        // (The ritual's number is its minimum: casters passed in, such as helpers without a check, all count.)
+        if (!options.secondaryCasters && secondary.length > data.secondary.casters) throw new Error(`${plan.source.name}: at most ${data.secondary.casters} secondary caster${data.secondary.casters === 1 ? "" : "s"}.`);
         const secondaryActors = await Promise.all(secondary.map(uuid => fromUuid(uuid)));
         if (secondaryActors.some(actor => !actor)) throw new Error(`${plan.source.name}: a secondary caster is gone.`);
         const castRank = Number(options.castRank ?? itemOrSource?.rank ?? plan.rank);
@@ -7862,7 +7865,7 @@ export class EffectRuntime {
             return dc;
         };
         const saveOf = async (actor, statistic) => {
-            const roll = await actor.saves?.[statistic]?.roll({ dc: { value: await saveDC() }, item: itemOrSource ?? undefined, skipDialog: true });
+            const roll = await actor.saves?.[statistic]?.roll({ dc: { value: await saveDC() }, item: itemOrSource ?? undefined, skipDialog: true, ...gmRoll });
             const degree = Number(roll?.degreeOfSuccess ?? -1);
             if (degree < 0) throw new Error(`${actor.name}'s save wasn't rolled.`);
             return ["criticalFailure", "failure", "success", "criticalSuccess"][degree];
@@ -7930,7 +7933,7 @@ export class EffectRuntime {
             if (action.type === "note") { lines.push(`<p class="pf2e-auto-gm-reminder">${escapeHTML(action.text)}</p>`); continue; }
             if (action.type === "roll") {
                 const roll = await new Roll(action.formula).evaluate();
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: ${escapeHTML(action.label)}` }); } catch (_) {}
+                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: ${escapeHTML(action.label)}` }, gmRoll); } catch (_) {}
                 applied.push({ kind: "roll", total: roll.total });
                 lines.push(`<p>${escapeHTML(action.label[0].toUpperCase() + action.label.slice(1))}: ${roll.total}.</p>`);
                 continue;
@@ -8142,11 +8145,11 @@ export class EffectRuntime {
                 const victims = whom(action.who);
                 if (!victims.length) continue;
                 const roll = await new DamageRoll(`{${action.formula}[${action.damageType}]}`).evaluate();
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: the backlash` }); } catch (_) {}
+                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: the backlash` }, gmRoll); } catch (_) {}
                 for (const actor of victims) {
                     let multiplier = 1;
                     if (action.save) {
-                        const save = await actor.saves?.[action.save.statistic]?.roll({ dc: { value: action.save.dc }, item: itemOrSource ?? undefined, skipDialog: true });
+                        const save = await actor.saves?.[action.save.statistic]?.roll({ dc: { value: action.save.dc }, item: itemOrSource ?? undefined, skipDialog: true, ...gmRoll });
                         multiplier = [2, 1, 0.5, 0][Number(save?.degreeOfSuccess ?? 1)];
                     }
                     if (!multiplier) { lines.push(`<p>${escapeHTML(actor.name)}: no damage (its save).</p>`); continue; }
@@ -8157,7 +8160,7 @@ export class EffectRuntime {
                 }
             }
         }
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flags: { [MODULE_ID]: { kind: "ritual-degrees", castInstanceId, degree } },
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), ...gmCard, flags: { [MODULE_ID]: { kind: "ritual-degrees", castInstanceId, degree } },
             content: `<section class="pf2e-auto-runtime-card"><header><strong>${escapeHTML(plan.source.name)}: ${escapeHTML(labels[degree])}</strong></header>${lines.join("") || "<p>The ritual has no effect.</p>"}`
                 + data.notes.map(note => `<p class="pf2e-auto-gm-reminder">${escapeHTML(note)}</p>`).join("") + (data.cost ? `<p class="pf2e-auto-gm-reminder">Cost: ${escapeHTML(data.cost)}.</p>` : "") + `</section>` }); } catch (_) {}
         if (options.sourceMessageId) try { await game.messages.get(options.sourceMessageId)?.setFlag(MODULE_ID, "resolvedCast", { castInstanceId, resolutionKind: "ritual-degrees" }); } catch (_) {}
@@ -11439,7 +11442,7 @@ export class EffectRuntime {
             + (note.gmHandled.notes ?? []).map(text => `<p class="pf2e-auto-gm-reminder">${escapeHTML(text)}</p>`).join("") : "";
         try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content: `<h3>${escapeHTML(plan.source.name)} — note</h3>${lines}${counteractLine}${gmOptionLines}`,
             // (A GM's ritual: its text to the GM only.)
-            ...(note.gmRitual || note.gmHandled ? { whisper: ChatMessage.getWhisperRecipients("GM").map(user => user.id) } : {}),
+            ...(note.gmRitual || note.gmHandled || options.gmOnly ? { whisper: ChatMessage.getWhisperRecipients("GM").map(user => user.id) } : {}),
             flags: { [MODULE_ID]: { kind: "spell-note", castInstanceId, environment: note.environment === true,
                 ...(gmOptions.length ? { gmOptions: { castRank, dc: Number(options.dc ?? itemOrSource?.spellcasting?.statistic?.dc?.value ?? NaN) || null, sourceActorUuid: sourceActor.uuid,
                     sourceItemUuid: itemOrSource?.uuid ?? null, spellSource: typeof itemOrSource?.toObject === "function" ? itemOrSource.toObject() : clone(itemOrSource ?? null), spellName: plan.source.name, options: clone(gmOptions) } } : {}),
@@ -12020,6 +12023,8 @@ export class EffectRuntime {
     async #executeRitualOutcome(itemOrSource, plan, sourceActor, options) {
         const data = plan.resolution.ritualOutcome;
         if (!game.user.isGM) throw new Error(`${plan.source.name}: the GM confirms a ritual's outcome.`);
+        // (A secret ritual: its cards and rolls to the GM only.)
+        const gmCard = options.gmOnly ? { whisper: ChatMessage.getWhisperRecipients("GM").map(user => user.id) } : {}, gmRoll = options.gmOnly ? { rollMode: "gmroll", messageMode: "gm" } : {};
         const labels = { criticalSuccess: "Critical Success", success: "Success", failure: "Failure", criticalFailure: "Critical Failure" };
         const degree = options.degree ?? await foundry.applications.api.DialogV2.wait({ window: { title: `${plan.source.name} — the outcome` },
             content: `<p>The primary check (${escapeHTML(data.primary)}), with the secondary casters' checks applied: which result?</p>`,
@@ -12036,7 +12041,8 @@ export class EffectRuntime {
             secondary = picked;
         }
         secondary = [...new Set(secondary ?? [])].filter(uuid => uuid !== sourceActor.uuid);
-        if (secondary.length > data.secondary.casters) throw new Error(`${plan.source.name}: at most ${data.secondary.casters} secondary caster${data.secondary.casters === 1 ? "" : "s"}.`);
+        // (The ritual's number is its minimum: casters passed in, such as helpers without a check, all count.)
+        if (!options.secondaryCasters && secondary.length > data.secondary.casters) throw new Error(`${plan.source.name}: at most ${data.secondary.casters} secondary caster${data.secondary.casters === 1 ? "" : "s"}.`);
         const casters = [sourceActor, ...(await Promise.all(secondary.map(uuid => fromUuid(uuid))))];
         if (casters.some(actor => !actor)) throw new Error(`${plan.source.name}: a secondary caster is gone.`);
         const outcome = data.outcomes[degree];
@@ -12101,7 +12107,7 @@ export class EffectRuntime {
                 const willing = options.willing ?? await foundry.applications.api.DialogV2.confirm({ window: { title: plan.source.name }, content: `<p>Is ${escapeHTML(target.name)} willing to accept the ritual?</p>`, rejectClose: false });
                 if (!willing) {
                     dc = await askDC();
-                    const roll = await target.saves?.[data.base.negateSave.statistic]?.roll({ dc: { value: dc }, skipDialog: true });
+                    const roll = await target.saves?.[data.base.negateSave.statistic]?.roll({ dc: { value: dc }, skipDialog: true, ...gmRoll });
                     negated = Number(roll?.degreeOfSuccess ?? 0) >= 2;
                     applied.push({ actorUuid: target.uuid, kind: "negate", degree: Number(roll?.degreeOfSuccess ?? -1) });
                 }
@@ -12178,7 +12184,7 @@ export class EffectRuntime {
         const lockedBy = new Map();
         for (const save of outcome.casterSaves ?? []) {
             for (const actor of casters) {
-                const roll = await actor.saves?.[save.statistic]?.roll({ dc: { value: save.dc }, skipDialog: true });
+                const roll = await actor.saves?.[save.statistic]?.roll({ dc: { value: save.dc }, skipDialog: true, ...gmRoll });
                 const failed = Number(roll?.degreeOfSuccess ?? 0) < 2;
                 applied.push({ actorUuid: actor.uuid, kind: "save", degree: Number(roll?.degreeOfSuccess ?? -1) });
                 if (failed) lockedBy.set(actor.uuid, save.failure);
@@ -12215,7 +12221,7 @@ export class EffectRuntime {
         }
         const notes = [...outcome.notes, ...data.notes, ...(data.heightened && castRank >= data.heightened.minRank ? data.heightened.notes : [])];
         if (hold) lines.push(`<button type="button" class="pf2e-auto-ritual-end"><i class="fa-solid fa-hand"></i> Asked against its nature: ${escapeHTML(hold.name)}'s ${escapeHTML(hold.statistic[0].toUpperCase() + hold.statistic.slice(1))} save to end it${hold.penalty ? ` (${hold.penalty.value} ${escapeHTML(hold.penalty.type)})` : ""}</button>`);
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flags: { [MODULE_ID]: { kind: "ritual-outcome", castInstanceId: castId, degree, ...(hold ? { ritualEnd: { castId } } : {}) } },
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), ...gmCard, flags: { [MODULE_ID]: { kind: "ritual-outcome", castInstanceId: castId, degree, ...(hold ? { ritualEnd: { castId } } : {}) } },
             content: `<section class="pf2e-auto-runtime-card"><header><strong>${escapeHTML(plan.source.name)} — ${labels[degree]}</strong></header><p>Casters: ${casters.map(actor => escapeHTML(actor.name)).join(", ")}.</p>${lines.map(line => `<p>${line}</p>`).join("")}${
                 outcome.casterEffects.map(grant => `<p>${escapeHTML(grant.sourceText)} (applied)</p>`).join("")}${outcome.casterLocks.map(lock => `<p>${escapeHTML(lock.sourceText.replace(/@UUID\[[^\]]+\]\{([^}]+)\}/g, "$1"))} (applied)</p>`).join("")}${
                 outcome.base === false && !outcome.casterEffects.length && !outcome.casterLocks.length ? "<p>The ritual has no effect.</p>" : ""}${notes.map(note => `<p class="pf2e-auto-gm-reminder">${escapeHTML(note)}</p>`).join("")}${data.cost ? `<p class="pf2e-auto-gm-reminder">Cost: ${escapeHTML(data.cost)}.</p>` : ""}</section>` }); } catch (_) {}

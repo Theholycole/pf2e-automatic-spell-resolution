@@ -19,6 +19,10 @@ https://github.com/Theholycole/pf2e-automatic-spell-resolution/releases/latest/d
 
 Updates arrive the same way: each release on GitHub carries its `module.json` and `module.zip`.
 
+## Rituals
+
+With [PF2e Automatic Subsystem Resolution](https://github.com/Theholycole/pf2e-automatic-subsystem-resolution) 0.3 or later, a ritual's final result comes straight from its window. The GM chooses **Apply result** there, and this module uses the same casters, rank and save DC.
+
 ## Tables you supply
 
 One spell from the Witches+ add-on, Patron's Apocalypse, needs the Lesson of Apocalypses table from the book, which the add-on's data doesn't include and this module doesn't ship. To automate it, put your copy of the table in your Foundry data folder:
