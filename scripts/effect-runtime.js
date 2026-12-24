@@ -8180,9 +8180,7 @@ export class EffectRuntime {
             if (action.type === "damage") {
                 const victims = whom(action.who);
                 if (!victims.length) continue;
-                const roll = await new DamageRoll(`{${action.formula}[${action.damageType}]}`).evaluate();
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: the backlash` }, gmRoll); } catch (_) {}
-                // (Every save before any damage: one that can't be rolled stops it first.)
+                // (Every save before the damage is rolled: one that can't be rolled stops it first.)
                 const multipliers = new Map();
                 if (action.save) for (const actor of victims) {
                     const save = await actor.saves?.[action.save.statistic]?.roll({ dc: { value: action.save.dc }, item: itemOrSource ?? undefined, skipDialog: true, ...gmRoll });
@@ -8191,12 +8189,14 @@ export class EffectRuntime {
                     touch();
                     multipliers.set(actor, taken);
                 }
+                const roll = await new DamageRoll(`{${action.formula}[${action.damageType}]}`).evaluate();
+                touch();
+                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: the backlash` }, gmRoll); } catch (_) {}
                 for (const actor of victims) {
                     const multiplier = multipliers.get(actor) ?? 1;
                     if (!multiplier) { lines.push(`<p>${escapeHTML(actor.name)}: no damage (its save).</p>`); continue; }
-                    const token = actor.getActiveTokens?.(true, true)?.[0];
                     touch();
-                    const receipt = await applyDamageWithReceipt(actor, { gmOnly: !!options.gmOnly, damage: multiplier === 1 ? roll : roll.alter(multiplier, 0), token: token ?? undefined, item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
+                    const receipt = await applyDamageWithReceipt(actor, { gmOnly: !!options.gmOnly, damage: multiplier === 1 ? roll : roll.alter(multiplier, 0), item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
                     applied.push({ actorUuid: actor.uuid, kind: "damage", damage: receipt.damage, multiplier });
                     lines.push(`<p>${escapeHTML(actor.name)}: ${receipt.damage} ${escapeHTML(action.damageType)} damage.</p>`);
                 }
@@ -8423,6 +8423,10 @@ export class EffectRuntime {
             buttons: action.options.map(option => ({ action: option, label: labels[option] })), close: () => null, rejectClose: false });
         if (!action.options.includes(choice)) return { status: "cancelled" };
         let region = options.region ?? canvas.regions?.controlled?.[0]?.document ?? null, created = false;
+        // (Asked before anything is made; the question closed is no answer.)
+        const already = choice !== "roughen" ? false : options.alreadyDifficult ?? (region?.behaviors?.some(behavior => behavior.type === "modifyMovementCost" && Object.values(behavior.system?.difficulties ?? {}).some(value => Number(value) >= 2))
+                || await foundry.applications.api.DialogV2.confirm({ window: { title: plan.source.name }, content: "<p>Is the area already difficult terrain?</p>", rejectClose: false }));
+        if (already == null) return { status: "cancelled" };
         if (!region) {
             const scene = canvas.scene, size = scene.grid.size, casterToken = actor.getActiveTokens?.(true, true)?.[0] ?? null;
             const centre = options.position ?? (casterToken ? { x: casterToken.x + casterToken.width * size / 2, y: casterToken.y + casterToken.height * size / 2 } : null);
@@ -8436,8 +8440,6 @@ export class EffectRuntime {
         const lines = [`<p>${escapeHTML(labels[choice])}: ${action.seconds ? `for ${span(action.seconds)}` : "permanently"} (${escapeHTML(region.name)}).</p>`, ...(action.notes?.[choice] ?? []).map(note => `<p class="pf2e-auto-gm-reminder">${escapeHTML(note)}</p>`)];
         const restore = [], behaviors = [];
         if (choice === "roughen") {
-            const already = options.alreadyDifficult ?? (region.behaviors?.some(behavior => behavior.type === "modifyMovementCost" && Object.values(behavior.system?.difficulties ?? {}).some(value => Number(value) >= 2))
-                || await foundry.applications.api.DialogV2.confirm({ window: { title: plan.source.name }, content: "<p>Is the area already difficult terrain?</p>", rejectClose: false }));
             options.onWrite?.();
             const [behavior] = await region.createEmbeddedDocuments("RegionBehavior", [{ name: `${plan.source.name}: ${already ? "greater difficult" : "difficult"} terrain`, type: "modifyMovementCost", system: { difficulties: terrainDifficulties(["walk"], already ? 3 : 2) } }]);
             behaviors.push(behavior.uuid);
@@ -8449,6 +8451,7 @@ export class EffectRuntime {
                 const eased = Object.fromEntries(Object.entries(before).map(([type, value]) => [type, Math.max(1, Number(value) - 1)]));
                 options.onWrite?.();
                 await behavior.update({ "system.difficulties": eased });
+                if (Object.entries(eased).some(([type, value]) => Number(behavior.system.difficulties?.[type] ?? 1) !== value)) throw new Error(`${plan.source.name}: the terrain in ${region.name} couldn't be eased.`);
                 restore.push({ uuid: behavior.uuid, difficulties: before });
             }
             if (!terrain.length) lines.push(`<p class="pf2e-auto-gm-reminder">The selected area carries no terrain of its own: ease the map's difficult terrain there by hand (select a region with the terrain to have it eased).</p>`);
@@ -8468,14 +8471,14 @@ export class EffectRuntime {
     async ritualFall(effectDocument, { targets = [...game.user.targets] } = {}) {
         const data = effectDocument.flags?.[MODULE_ID]?.ritualTerrain;
         if (!data?.crater) throw new Error("This Effect has no crater.");
-        const actors = targets.map(target => (target?.document ?? target)?.actor).filter(Boolean);
-        if (!actors.length) throw new Error(`${data.spell}: target the creatures that fell.`);
+        const tokens = targets.map(target => target?.document ?? target).filter(token => token?.actor);
+        if (!tokens.length) throw new Error(`${data.spell}: target the creatures that fell.`);
         const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
         const roll = await new DamageRoll(`{${Math.floor(data.crater / 2)}[bludgeoning]}`).evaluate();
         const results = [];
-        for (const actor of actors) {
-            const token = actor.getActiveTokens?.(true, true)?.[0];
-            const receipt = await applyDamageWithReceipt(actor, { gmOnly: isGmOnly(effectDocument), damage: roll, token: token ?? undefined, item: undefined, rollOptions: new Set(["falling"]), skipIWR: false }, randomID());
+        for (const token of tokens) {
+            const actor = token.actor;
+            const receipt = await applyDamageWithReceipt(actor, { gmOnly: isGmOnly(effectDocument), damage: roll, token, item: undefined, rollOptions: new Set(["falling"]), skipIWR: false }, randomID());
             if (!actor.hasCondition?.("prone")) await actor.increaseCondition("prone");
             results.push({ actorUuid: actor.uuid, damage: receipt.damage });
         }
@@ -12136,13 +12139,16 @@ export class EffectRuntime {
                 if (!ids) return { status: "cancelled", plan };
                 chosen = ids.map(index => candidates[index]);
             }
+            const cured = [];
             for (const { actor, item } of chosen) {
                 if (!actor.items.get(item.id)) continue;
                 touch();
                 await item.delete();
+                if (actor.items.get(item.id)) throw new Error(`${plan.source.name}: ${actor.name}'s ${item.name} couldn't be removed.`);
+                cured.push({ actor, item });
                 applied.push({ actorUuid: actor.uuid, kind: "cured", name: item.name });
             }
-            lines.push(`Cured: ${chosen.length ? chosen.map(entry => `${escapeHTML(entry.actor.name)} (${escapeHTML(entry.item.name)})`).join(", ") : "nothing to cure"}.`);
+            lines.push(`Cured: ${cured.length ? cured.map(entry => `${escapeHTML(entry.actor.name)} (${escapeHTML(entry.item.name)})`).join(", ") : "nothing to cure"}.`);
             lines.push(`<span class="pf2e-auto-gm-reminder">The affected creatures cease any current hostilities as though they'd failed a save against calm; this doesn't control their future actions.</span>`);
         }
         // An attitude on the target ("The target is helpful toward you"), or the critical failure's instead; an unwilling target's save negates it.
