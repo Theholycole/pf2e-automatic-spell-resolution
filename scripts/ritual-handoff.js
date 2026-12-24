@@ -1,5 +1,7 @@
-// Another module's finished ritual, applied here (api.rituals): PF2e Automatic Subsystem Resolution rolls the checks and passes the final result, the casters and the DC,
+// Another module's finished ritual, applied here (api.rituals): PF2e Automatic Subsystem Resolution rolls the checks and passes the final result, the casters and the DCs,
 // so the GM isn't asked for them again.
+import { openCastScope } from "./cast-scope.js";
+
 const DEGREES = ["criticalSuccess", "success", "failure", "criticalFailure"];
 
 /** What this module does with a ritual: "result" (applies each result), "note" (a success keeps its rules on the creature for their duration) or null. */
@@ -7,16 +9,19 @@ export function ritualMode(plan) {
     const { kind, note } = plan?.resolution ?? {};
     return ["ritual-degrees", "ritual-outcome"].includes(kind) ? "result" : kind === "spell-note" && note?.duration ? "note" : null;
 }
+const positive = value => Number.isFinite(value) && value > 0 ? value : null;
 
-/** compile(item) and execute(item, options): the runtime's. isLeadGM(): whether this client may change spell state. */
-export function ritualHandoff({ compile, execute, isLeadGM }) {
+/** compile(item) and execute(item, options): the runtime's. leadGM(): the id of the GM whose client manages spells, the only one that can apply a ritual. */
+export function ritualHandoff({ compile, execute, leadGM, isLeadGM, openScope = openCastScope }) {
     const running = new Set();
     return Object.freeze({
-        version: 1,
+        version: 1, leadGM,
         read: async item => ({ mode: item?.system?.ritual ? ritualMode(await compile(item)) : null }),
-        // casters: the secondary casters' actor UUIDs. primarySkill: the statistic's slug. saveDC: the DC of the ritual's own saves. secret: cards and rolls to the GM only.
-        // key: the caller's id for this casting; a second call waits for nothing and is refused while the first runs.
-        async resolve(item, { sourceActor = item?.actor ?? null, degree, castRank = null, casters = [], primarySkill = null, saveDC = null, targets = null, secret = false, key = null } = {}) {
+        // casters: the secondary casters' actor UUIDs. targets: token documents. primarySkill: the statistic's slug, an untrained Lore's included. saveDC: the DC of the
+        // ritual's own saves. castingDC: the primary check's DC. secret: cards and rolls to the GMs only. key: the caller's id for this casting, applied once at a time.
+        // Resolves to { status }: "applied", "cancelled" (a question was closed; nothing changed) or "partial" (it stopped after something changed, with the reason).
+        // Throws only when nothing has changed.
+        async resolve(item, { sourceActor = item?.actor ?? null, degree, castRank = null, casters = [], primarySkill = null, saveDC = null, castingDC = null, targets = null, secret = false, key = null } = {}) {
             const name = item?.name ?? "The ritual";
             if (!isLeadGM()) throw new Error(`${name}: only the lead GM can apply it.`);
             if (!sourceActor) throw new Error(`${name}: choose who led the ritual.`);
@@ -25,15 +30,25 @@ export function ritualHandoff({ compile, execute, isLeadGM }) {
             const job = key ?? item?.uuid;
             if (running.has(job)) throw new Error(`${name}: it's already being applied.`);
             running.add(job);
+            let scope = null;
             try {
                 const plan = await compile(item), mode = item?.system?.ritual ? ritualMode(plan) : null;
                 if (!mode) throw new Error(`${name}: this module has nothing to apply for it.`);
                 if (mode === "note" && !["criticalSuccess", "success"].includes(degree)) throw new Error(`${name}: its rules note is for a success.`);
-                const dc = Number.isFinite(saveDC) && saveDC > 0 ? saveDC : null;
-                const result = await execute(item, { plan, sourceActor, degree, secondaryCasters: [...new Set(casters)], gmOnly: secret === true,
-                    ...(castRank == null ? {} : { castRank }), ...(primarySkill ? { primarySkill } : {}), ...(dc == null ? {} : { saveDC: dc, dc }), ...(targets ? { targets } : {}) });
-                return { status: result?.status === "applied" ? "applied" : "cancelled", mode, degree, castId: result?.castInstanceId ?? null };
-            } finally { running.delete(job); }
+                const aimed = [...(targets ?? globalThis.game?.user?.targets ?? [])].map(target => target?.document ?? target), dc = positive(saveDC), casting = positive(castingDC);
+                scope = openScope({ actors: [sourceActor, ...casters, ...aimed.map(token => token?.actor)], secret: secret === true });
+                let result;
+                try {
+                    result = await execute(item, { plan, sourceActor, degree, secondaryCasters: [...new Set(casters)], targets: aimed, gmOnly: secret === true,
+                        ...(castRank == null ? {} : { castRank }), ...(primarySkill ? { primarySkill } : {}), ...(dc == null ? {} : { saveDC: dc, dc }), ...(casting == null ? {} : { castingDC: casting }) });
+                } catch (error) {
+                    if (!scope.wrote) throw error;
+                    console.error("pf2e-automatic-resolution | A ritual stopped partway.", error);
+                    return { status: "partial", mode, degree, reason: error instanceof TypeError ? `${name}: it stopped partway.` : error.message };
+                }
+                if (result?.status !== "applied") return scope.wrote ? { status: "partial", mode, degree, reason: `${name}: a question was closed partway.` } : { status: "cancelled", mode, degree };
+                return { status: "applied", mode, degree, castId: result.castInstanceId ?? null };
+            } finally { scope?.close(); running.delete(job); }
         }
     });
 }

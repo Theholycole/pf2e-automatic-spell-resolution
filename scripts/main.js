@@ -66,6 +66,7 @@ import { creatureAbilitiesOnCast, runCreatureAbility, bindCreatureAbilityButtons
 import { SUPPLEMENT_FILES, SUPPLEMENT_FOLDER, setSupplement } from "../src/compiler/supplements/supplement-store.js";
 import { applyDamageKeepingHidden } from "./native-damage-receipt.js";
 import { ritualHandoff } from "./ritual-handoff.js";
+import { coordinatorId } from "./ongoing-core.js";
 
 // The user's own copies of tables the module doesn't ship (Patron's Apocalypse's, from the book): Data/pf2e-automatic-resolution-supplements/, read as the module
 // loads; a missing file leaves that spell unautomated.
@@ -1604,7 +1605,8 @@ Hooks.once("init", () => {
             },
             execute: (item, options) => runtime.execute(item, options),
             // (A ritual another module cast, with its result: {read(item), resolve(item, options)} — scripts/ritual-handoff.js.)
-            rituals: ritualHandoff({ compile: item => runtime.compile(item), execute: (item, options) => runtime.execute(item, options), isLeadGM: () => game.user.isGM && ongoing.isCoordinator() }),
+            rituals: ritualHandoff({ compile: item => runtime.compile(item), execute: (item, options) => runtime.execute(item, options), isLeadGM: () => game.user.isGM && ongoing.isCoordinator(),
+                leadGM: () => coordinatorId(game.users.filter(user => user.active)) }),
             // (A spell's Strike button, for scripted runs: Tracking Mayflies' Off-Guard answer and its hit condition.)
             spellStrikeRoll: (actor, itemId, variant, options) => runtime.spellStrikeRoll(actor, itemId, variant, options),
             strikeWardRoll: (actor, itemId, castId, options) => runtime.strikeWardRoll(actor, itemId, castId, options),

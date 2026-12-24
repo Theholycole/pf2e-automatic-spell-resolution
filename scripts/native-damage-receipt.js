@@ -18,10 +18,15 @@ function whisperHiddenDamage(token, marker) {
     });
 }
 
+// PF2e names the damaged creature by its token, and fails after taking the Hit Points when it gets none. A character with no token on the scene (a ritual's
+// caster) is named by its prototype token.
+const withToken = async (actor, options) => options.token ? options : { ...options, token: actor.getActiveTokens?.(true, true)?.[0] ?? await actor.getTokenDocument?.() };
+
 let quietSerial = 0;
 /** PF2e's applyDamage with no receipt (Falling Sky's fall, Massacre's backlash), its damage-taken message the GMs' when the token is hidden.
  * (Astra's batch on 2431ec7: those paths called actor.applyDamage directly, so a hidden token's message stayed public.) */
-export async function applyDamageKeepingHidden(actor, options) {
+export async function applyDamageKeepingHidden(actor, given) {
+    const options = await withToken(actor, given);
     const marker = `pf2e-auto-quiet:${Date.now()}-${++quietSerial}`;
     const secretHook = whisperHiddenDamage(options.token, marker);
     try {
@@ -31,7 +36,8 @@ export async function applyDamageKeepingHidden(actor, options) {
     }
 }
 
-export async function applyDamageWithReceipt(actor, options, applicationId) {
+export async function applyDamageWithReceipt(actor, given, applicationId) {
+    const options = await withToken(actor, given);
     const marker = `pf2e-auto-application:${applicationId}`;
     const updates = [];
     const receipts = [];
