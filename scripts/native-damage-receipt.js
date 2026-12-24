@@ -9,8 +9,8 @@ export const tokenHidden = token => (token?.document ?? token)?.hidden === true;
 // (2026-12-20 live check, Astra's Spell review 1: PF2e posts "X takes N damage" for everyone unless its secret-damage setting is on,
 // whatever the token's visibility — a GM-hidden target's, marked by `marker` among the roll options, is whispered to the GMs before it is
 // created, so no player ever gets it.) Returns the hook id, or null when the token isn't hidden.
-function whisperHiddenDamage(token, marker) {
-    if (!tokenHidden(token)) return null;
+function whisperHiddenDamage(token, marker, gmOnly = false) {
+    if (!gmOnly && !tokenHidden(token)) return null;
     return Hooks.on("preCreateChatMessage", message => {
         const context = message.flags?.pf2e?.context;
         if (context?.type !== "damage-taken" || !context.options?.includes(marker)) return;
@@ -18,9 +18,13 @@ function whisperHiddenDamage(token, marker) {
     });
 }
 
-// PF2e names the damaged creature by its token, and fails after taking the Hit Points when it gets none. A character with no token on the scene (a ritual's
-// caster) is named by its prototype token.
-const withToken = async (actor, options) => options.token ? options : { ...options, token: actor.getActiveTokens?.(true, true)?.[0] ?? await actor.getTokenDocument?.() };
+// PF2e names the damaged creature by its token, and fails after taking the Hit Points when it gets none. Without one given: the creature's own token, its only one on
+// the scene, or (none there, such as a ritual's caster, or several to choose from) its prototype token. (gmOnly: a secret ritual's damage, its message to the GMs.)
+const withToken = async (actor, options) => {
+    if (options.token) return options;
+    const placed = actor.getActiveTokens?.(true, true) ?? [];
+    return { ...options, token: actor.token ?? (placed.length === 1 ? placed[0] : await actor.getTokenDocument?.()) };
+};
 
 let quietSerial = 0;
 /** PF2e's applyDamage with no receipt (Falling Sky's fall, Massacre's backlash), its damage-taken message the GMs' when the token is hidden.
@@ -28,7 +32,7 @@ let quietSerial = 0;
 export async function applyDamageKeepingHidden(actor, given) {
     const options = await withToken(actor, given);
     const marker = `pf2e-auto-quiet:${Date.now()}-${++quietSerial}`;
-    const secretHook = whisperHiddenDamage(options.token, marker);
+    const secretHook = whisperHiddenDamage(options.token, marker, options.gmOnly);
     try {
         return await actor.applyDamage({ ...options, rollOptions: new Set([...(options.rollOptions ?? []), marker]) });
     } finally {
@@ -51,7 +55,7 @@ export async function applyDamageWithReceipt(actor, given, applicationId) {
         const context = message.flags?.pf2e?.context;
         if (context?.type === "damage-taken" && context.options?.includes(marker)) receipts.push(message);
     });
-    const secretHook = whisperHiddenDamage(options.token, marker);
+    const secretHook = whisperHiddenDamage(options.token, marker, options.gmOnly);
     try {
         // (The roll's damage types among its options, as PF2e's own rolled damage carries them: what reads the damage-taken message — a life link
         // moving it on, a fury's curse — knows its type without asking the GM.)

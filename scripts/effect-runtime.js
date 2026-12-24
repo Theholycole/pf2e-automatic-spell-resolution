@@ -28,8 +28,8 @@ import { levelTierAt } from "../src/compiler/level-tiers.js";
 import { thrallChargeDice } from "../src/compiler/thrall-summon.js";
 import { makeThralls, destroyThrall, isThrall } from "./thrall-tokens.js";
 import { prophecyValue } from "../src/compiler/prophecy.js";
-import { applyDamageWithReceipt, applyDamageKeepingHidden, gmUserIds } from "./native-damage-receipt.js";
-import { isGmOnly, withPrivacy } from "./cast-scope.js";
+import { applyDamageWithReceipt, applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { isGmOnly, privacy } from "./cast-privacy.js";
 import { ritualStatistic } from "./ritual-statistic.js";
 import { isDying, recoverFromDying, revivedNote } from "./dying-recovery.js";
 import { validateActorTarget, actorAlliance } from "./basic-save-core.js";
@@ -408,6 +408,8 @@ export class EffectRuntime {
 
     async #execute(itemOrSource, options = {}) {
         if (this.ongoing && !this.ongoing.isCoordinator()) {
+            // (A finished ritual's result isn't an ordinary cast: another GM's client would ask for everything again, in public.)
+            if (options.handoff) throw new Error(`${itemOrSource?.name ?? "The ritual"}: another GM manages spells now. Nothing more was applied.`);
             return this.ongoing.request("execute-native", { itemUuid: itemOrSource.uuid, castRank: options.castRank,
                 sourceMessageId: options.sourceMessageId,
                 targetUuids: [...(options.targets ?? game.user.targets)].map(target => (target.document ?? target).uuid) });
@@ -7806,6 +7808,9 @@ export class EffectRuntime {
     async #executeRitualDegrees(itemOrSource, plan, sourceActor, options) {
         const data = plan.resolution.ritualDegrees;
         if (!game.user.isGM) throw new Error(`${plan.source.name}: the GM confirms a ritual's outcome.`);
+        // (A secret ritual: its cards and rolls to the GMs only. touch(): something has changed, so the caller can't just try again.)
+        const { card: gmCard, roll: gmRoll } = privacy(options.gmOnly), touch = () => options.onWrite?.();
+        const castFlag = castId => ({ castId, ...(options.gmOnly ? { gmOnly: true } : {}) });
         const labels = { criticalSuccess: "Critical Success", success: "Success", failure: "Failure", criticalFailure: "Critical Failure" };
         const degree = options.degree ?? await foundry.applications.api.DialogV2.wait({ window: { title: `${plan.source.name} — the outcome` },
             content: `<p>The primary check (${escapeHTML(data.primary)}), with the secondary casters' checks applied: which result?</p>`,
@@ -7870,9 +7875,10 @@ export class EffectRuntime {
         // ("The ritual's casting DC": the primary check's, when the caller gives both.)
         const castingDC = async () => Number.isFinite(options.castingDC) ? options.castingDC : await saveDC();
         const saveOf = async (actor, statistic, against = saveDC) => {
-            const roll = await actor.saves?.[statistic]?.roll({ dc: { value: await against() }, item: itemOrSource ?? undefined, skipDialog: true });
+            const roll = await actor.saves?.[statistic]?.roll({ dc: { value: await against() }, item: itemOrSource ?? undefined, skipDialog: true, ...gmRoll });
             const degree = Number(roll?.degreeOfSuccess ?? -1);
             if (degree < 0) throw new Error(`${actor.name}'s save wasn't rolled.`);
+            touch();
             return ["criticalFailure", "failure", "success", "criticalSuccess"][degree];
         };
         // The primary check's skill (a cast spell's counteract modifier): asked once, among the listed skills the caster has.
@@ -7890,6 +7896,7 @@ export class EffectRuntime {
         // From the heightened rank (Geas), an unwilling target's save negates the ritual's effect on it; a failure sets how long it lasts.
         if (data.unwilling && castRank >= data.unwilling.rank && targeted[0] && actions.some(action => action.who === "target")) {
             const unwilling = options.unwilling ?? await foundry.applications.api.DialogV2.confirm({ window: { title: `${plan.source.name} — the target` }, content: `<p>Is ${escapeHTML(targeted[0].actor.name)} unwilling?</p>`, rejectClose: false });
+            if (unwilling == null) return { status: "cancelled", plan };
             if (unwilling) {
                 const degree = await saveOf(targeted[0].actor, data.unwilling.statistic);
                 if (degree === "success" || degree === "criticalSuccess") {
@@ -7915,9 +7922,10 @@ export class EffectRuntime {
         const grant = async (actor, action) => {
             if (action.living && (actor.modeOfBeing ?? "living") !== "living") return;
             const label = `${action.name}${action.value ? ` ${action.value}` : ""}`;
+            touch();
             const [effect] = await actor.createEmbeddedDocuments("Item", [{ name: `${plan.source.name}: ${label}${action.lock ? " (can't reduce)" : ""}`, type: "effect", img: itemOrSource?.img ?? "icons/svg/skull.svg",
                 // (Locked: the module's hook keeps the condition at its value while this lasts.)
-                flags: { [MODULE_ID]: { ritualDegrees: { castId: castInstanceId }, ...(action.lock && action.value ? { ritualLock: { castId: castInstanceId, slug: action.name.toLowerCase(), value: action.value } } : {}) } },
+                flags: { [MODULE_ID]: { ritualDegrees: castFlag(castInstanceId), ...(action.lock && action.value ? { ritualLock: { castId: castInstanceId, slug: action.name.toLowerCase(), value: action.value } } : {}) } },
                 system: { duration: action.seconds ? { value: action.seconds / 3600, unit: "hours", expiry: "turn-start", sustained: false } : { value: -1, unit: "unlimited", expiry: null, sustained: false },
                     level: { value: castRank }, fromSpell: true, start: { value: game.time.worldTime, initiative: game.combat?.combatant?.initiative ?? null },
                     context: { origin: { actor: sourceActor.uuid, item: itemOrSource?.uuid ?? null }, target: null, roll: null },
@@ -7938,7 +7946,8 @@ export class EffectRuntime {
             if (action.type === "note") { lines.push(`<p class="pf2e-auto-gm-reminder">${escapeHTML(action.text)}</p>`); continue; }
             if (action.type === "roll") {
                 const roll = await new Roll(action.formula).evaluate();
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: ${escapeHTML(action.label)}` }); } catch (_) {}
+                touch();
+                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: ${escapeHTML(action.label)}` }, gmRoll); } catch (_) {}
                 applied.push({ kind: "roll", total: roll.total });
                 lines.push(`<p>${escapeHTML(action.label[0].toUpperCase() + action.label.slice(1))}: ${roll.total}.</p>`);
                 continue;
@@ -7961,15 +7970,22 @@ export class EffectRuntime {
                 }
                 if (action.type === "permanent") {
                     const slug = action.name.toLowerCase();
-                    const existing = actor.getCondition?.(slug);
-                    if (action.value && existing && Number(existing.value ?? 0) < action.value) await existing.update({ "system.value.value": action.value });
-                    else if (!existing) await actor.increaseCondition(slug, action.value ? { value: action.value } : {});
+                    const held = () => actor.getCondition?.(slug), enough = () => !!held() && (!action.value || Number(held().value ?? 0) >= action.value);
+                    if (!enough()) {
+                        touch();
+                        if (held()) await held().update({ "system.value.value": action.value }); else await actor.increaseCondition(slug, action.value ? { value: action.value } : {});
+                    }
+                    if (!enough()) throw new Error(`${plan.source.name}: ${actor.name} didn't become ${action.name}${action.value ? ` ${action.value}` : ""}.`);
                     lines.push(`<p>${escapeHTML(actor.name)}: ${escapeHTML(action.name)}${action.value ? ` ${action.value}` : ""}.</p>`);
                     applied.push({ actorUuid: actor.uuid, kind: "permanent", name: action.name });
                 }
                 if (action.type === "knockout") {
+                    touch();
                     await actor.update({ "system.attributes.hp.value": 0 });
+                    // (Each part read back before the next: something may have refused it.)
+                    if (Number(actor.system?.attributes?.hp?.value) !== 0) throw new Error(`${plan.source.name}: ${actor.name} wasn't reduced to 0 Hit Points.`);
                     if (!actor.hasCondition?.("dying")) await actor.increaseCondition("dying", { value: 1 + Number(actor.getCondition?.("wounded")?.value ?? 0) });
+                    if (!actor.hasCondition?.("dying")) throw new Error(`${plan.source.name}: ${actor.name} didn't start dying.`);
                     lines.push(`<p>${escapeHTML(actor.name)}: reduced to 0 Hit Points and dying.</p>`);
                     applied.push({ actorUuid: actor.uuid, kind: "knockout" });
                 }
@@ -7979,8 +7995,9 @@ export class EffectRuntime {
                     const scaled = action.rules.map(({ step, ...rule }) => step ? { ...rule, value: rule.value + step.add * Math.max(0, Math.floor((castRank - step.from) / step.every)) } : rule);
                     const rules = [...(option ? [{ key: "RollOption", domain: "all", option, toggleable: true, value: false, label: action.toggle }] : []),
                         ...scaled.map(rule => ({ ...rule, ...(option ? { predicate: [...(rule.predicate ?? []), option] } : {}) }))];
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: ${action.name}`, rules, seconds: action.seconds ?? 0, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId } }, description: `<p>${escapeHTML(action.text)}</p>` });
+                        flags: { ritualDegrees: castFlag(castInstanceId) }, description: `<p>${escapeHTML(action.text)}</p>` });
                     applied.push({ actorUuid: actor.uuid, kind: "bonus", name: action.name, uuid: effect.uuid });
                     lines.push(`<p>${escapeHTML(actor.name)}: ${escapeHTML(action.name)}.</p>`);
                 }
@@ -7998,6 +8015,7 @@ export class EffectRuntime {
                         choice.selection = action.selection;
                         source.flags.pf2e = { ...(source.flags.pf2e ?? {}), rulesSelections: { ...(source.flags.pf2e?.rulesSelections ?? {}), [choice.flag]: action.selection } };
                     }
+                    touch();
                     const effect = await createNativeEffect(actor, source);
                     applied.push({ actorUuid: actor.uuid, kind: "native", name: action.name, uuid: effect.uuid });
                     lines.push(`<p>${escapeHTML(actor.name)}: ${escapeHTML(action.name)}.</p>`);
@@ -8005,8 +8023,9 @@ export class EffectRuntime {
                 if (action.type === "area-controls") {
                     // (Void Harvest: the area's controls for its time — saves against the ritual's DC, or Effects on the creatures the GM targets inside.)
                     const dc = action.controls.some(control => control.statistic) ? await castingDC() : null;
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: the area`, rules: [], seconds: action.seconds, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId }, ritualArea: { spell: plan.source.name, castId: castInstanceId, dc, controls: action.controls, itemUuid: itemOrSource?.uuid ?? null } },
+                        flags: { ritualDegrees: castFlag(castInstanceId), ritualArea: { spell: plan.source.name, castId: castInstanceId, dc, controls: action.controls, itemUuid: itemOrSource?.uuid ?? null } },
                         description: action.controls.map(control => `<p>${escapeHTML(control.text)}</p>`).join("") });
                     applied.push({ actorUuid: actor.uuid, kind: "area-controls", uuid: effect.uuid, dc });
                     lines.push(`<p>The area for ${span(action.seconds)}${dc ? ` (DC ${dc})` : ""}.</p>` + action.controls.map(control => `<button type="button" class="pf2e-auto-runtime-button" data-repeatable="true" data-runtime-action="ritual-area" data-option="${control.key}" data-actor-uuid="${actor.uuid}" data-effect-id="${effect.id}"><i class="fa-solid fa-skull"></i> ${escapeHTML(control.label)}</button>`).join(""));
@@ -8021,7 +8040,8 @@ export class EffectRuntime {
                         return open.find(entry => entry.name === name) ?? null;
                     })();
                     if (!form) return { status: "cancelled", plan };
-                    const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: ${form.name.toLowerCase()}`, rules: [], seconds: 0, sourceActor, itemOrSource, flags: { ritualDegrees: { castId: castInstanceId } },
+                    touch();
+                    const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: ${form.name.toLowerCase()}`, rules: [], seconds: 0, sourceActor, itemOrSource, flags: { ritualDegrees: castFlag(castInstanceId) },
                         description: `<p>${escapeHTML(form.text)}</p>${action.note ? `<p>${escapeHTML(action.note)}</p>` : ""}` });
                     applied.push({ actorUuid: actor.uuid, kind: "form", name: form.name, uuid: effect.uuid });
                     lines.push(`<p>${escapeHTML(actor.name)}: imprisoned (${escapeHTML(form.name)}).</p>`);
@@ -8032,8 +8052,9 @@ export class EffectRuntime {
                     const degree = await saveOf(actor, action.statistic, castingDC);
                     if (degree === "success" || degree === "criticalSuccess") { applied.push({ actorUuid: actor.uuid, kind: "curse-save", degree }); lines.push(`<p>${escapeHTML(actor.name)}: resists (${escapeHTML(degree)}).</p>`); continue; }
                     const strain = action.strain ? { ...action.strain, max: action.strainMax ?? action.strain.max } : null;
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: ${action.name}`, rules: [], seconds: action.seconds, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId }, ...(strain ? { ritualStrain: { ...strain, spell: plan.source.name, lock: null, endRemoves: false } } : {}) },
+                        flags: { ritualDegrees: castFlag(castInstanceId), ...(strain ? { ritualStrain: { ...strain, spell: plan.source.name, lock: null, endRemoves: false } } : {}) },
                         description: `<p>${escapeHTML(action.text)}</p>${action.strainText ? `<p>${escapeHTML(action.strainText)}</p>` : ""}` });
                     applied.push({ actorUuid: actor.uuid, kind: "curse-save", degree, uuid: effect.uuid });
                     lines.push(`<p>${escapeHTML(actor.name)}: ${escapeHTML(action.name)} for ${span(action.seconds)} (${escapeHTML(degree)}).</p>`);
@@ -8043,7 +8064,10 @@ export class EffectRuntime {
                 if (action.type === "free") {
                     // (Freedom: the conditions PF2e records — Petrified — ended; the imprisoning effects themselves the GM's to delete.)
                     const ended = [];
-                    for (const slug of action.conditions) while (actor.hasCondition?.(slug)) { await actor.decreaseCondition(slug, { forceRemove: true }); ended.push(slug); }
+                    for (const slug of action.conditions) for (let left = 10; actor.hasCondition?.(slug); left--) {
+                        if (!left) throw new Error(`${plan.source.name}: ${actor.name}'s ${slug} couldn't be ended.`);
+                        touch(); await actor.decreaseCondition(slug, { forceRemove: true }); ended.push(slug);
+                    }
                     applied.push({ actorUuid: actor.uuid, kind: "free", ended });
                     lines.push(`<p>${escapeHTML(actor.name)}: freed${ended.length ? ` (${ended.join(", ")} ended)` : ""}.</p><p class="pf2e-auto-gm-reminder">${escapeHTML(action.text)} Delete any Effect still imprisoning it or holding it in stasis.</p>`);
                 }
@@ -8055,8 +8079,9 @@ export class EffectRuntime {
                     const dcs = [actor.classDC?.value ?? actor.system?.attributes?.classDC?.value, ...(actor.spellcasting?.contents ?? []).map(entry => entry.statistic?.dc?.value)].map(Number).filter(value => Number.isFinite(value) && value > 0);
                     const dc = dcs.length ? Math.max(...dcs) : await saveDC();
                     const held = action.inverted ? `creatures that don't meet "${criterion}"` : `creatures that meet "${criterion}"`;
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: the wards`, rules: [], seconds: action.seconds, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId }, ritualWard: { spell: plan.source.name, criterion, inverted: action.inverted, statistic: action.statistic, dc, retrySeconds: action.retrySeconds, itemUuid: itemOrSource?.uuid ?? null } },
+                        flags: { ritualDegrees: castFlag(castInstanceId), ritualWard: { spell: plan.source.name, criterion, inverted: action.inverted, statistic: action.statistic, dc, retrySeconds: action.retrySeconds, itemUuid: itemOrSource?.uuid ?? null } },
                         description: `<p>The wards hold ${escapeHTML(held)}: ${escapeHTML(action.statistic)} DC ${dc} to leave; on a failure, no new attempt for ${span(action.retrySeconds)}.</p>` });
                     applied.push({ actorUuid: actor.uuid, kind: "ward", uuid: effect.uuid, dc, criterion, inverted: action.inverted });
                     lines.push(`<p>The wards hold ${escapeHTML(held)} (${escapeHTML(action.statistic)} DC ${dc} to leave; a failure: ${span(action.retrySeconds)} before trying again).</p><button type="button" class="pf2e-auto-runtime-button" data-repeatable="true" data-runtime-action="ritual-ward" data-actor-uuid="${actor.uuid}" data-effect-id="${effect.id}"><i class="fa-solid fa-door-closed"></i> A held creature tries to leave (target it)</button>`);
@@ -8069,14 +8094,16 @@ export class EffectRuntime {
                 }
                 if (action.type === "fortify") {
                     // (A siege weapon — a vehicle or hazard token: its Hardness and maximum Hit Points raised for the duration.)
-                    const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: secured`, seconds: action.seconds, sourceActor, itemOrSource, flags: { ritualDegrees: { castId: castInstanceId } },
+                    touch();
+                    const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: secured`, seconds: action.seconds, sourceActor, itemOrSource, flags: { ritualDegrees: castFlag(castInstanceId) },
                         rules: [{ key: "ActiveEffectLike", mode: "add", path: "system.attributes.hardness", value: action.hardness }, { key: "ActiveEffectLike", mode: "add", path: "system.attributes.hp.max", value: `${action.hpPerLevel}*@actor.level` }],
                         description: `<p>Hardness +${action.hardness}; maximum Hit Points + ${action.hpPerLevel} × its level.</p>` });
                     applied.push({ actorUuid: actor.uuid, kind: "fortify", uuid: effect.uuid });
                     lines.push(`<p>${escapeHTML(actor.name)}: Hardness +${action.hardness}, maximum HP +${action.hpPerLevel * Number(actor.level ?? 0)}.</p>`);
                     if (!siegeControls) {
+                        touch();
                         siegeControls = await this.#ruleEffect(sourceActor, { name: `${plan.source.name}: the secured siege weapons`, rules: [], seconds: action.seconds, sourceActor, itemOrSource,
-                            flags: { ritualDegrees: { castId: castInstanceId }, ritualSiege: { spell: plan.source.name, ...action.siege, seconds: action.seconds, itemUuid: itemOrSource?.uuid ?? null } },
+                            flags: { ritualDegrees: castFlag(castInstanceId), ritualSiege: { spell: plan.source.name, ...action.siege, seconds: action.seconds, itemUuid: itemOrSource?.uuid ?? null } },
                             description: `<p>Enemies operating, moving or picking up a secured siege weapon: ${escapeHTML(action.siege.commandeer.statistic)} DC ${action.siege.commandeer.dc} or misfortune on Load and Strike checks with it. Targets of one an enemy launches: fortune on their saves.</p>` });
                         const button = (runtimeAction, icon, label) => `<button type="button" class="pf2e-auto-runtime-button" data-repeatable="true" data-runtime-action="${runtimeAction}" data-actor-uuid="${sourceActor.uuid}" data-effect-id="${siegeControls.id}"><i class="fa-solid ${icon}"></i> ${escapeHTML(label)}</button>`;
                         lines.push(button("ritual-siege-operate", "fa-hand", `An enemy tries to operate, move or pick up a secured siege weapon (target the enemy): its ${action.siege.commandeer.statistic} save`)
@@ -8086,14 +8113,15 @@ export class EffectRuntime {
                 if (action.type === "companions") {
                     // (Wild Feast's critical success: the masters' daily check against the ritual's casting DC, the GM's control each day.)
                     const dc = await castingDC();
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: the companions' turning`, rules: [], seconds: action.seconds, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId }, ritualCompanions: { spell: plan.source.name, skills: action.skills, dc, itemUuid: itemOrSource?.uuid ?? null } }, description: `<p>${escapeHTML(action.text)} (DC ${dc})</p>` });
+                        flags: { ritualDegrees: castFlag(castInstanceId), ritualCompanions: { spell: plan.source.name, skills: action.skills, dc, itemUuid: itemOrSource?.uuid ?? null } }, description: `<p>${escapeHTML(action.text)} (DC ${dc})</p>` });
                     applied.push({ actorUuid: actor.uuid, kind: "companions", uuid: effect.uuid, dc });
                     lines.push(`<p>Each day's preparations: a master's ${action.skills.join(" or ")} check against DC ${dc}.</p><button type="button" class="pf2e-auto-runtime-button" data-repeatable="true" data-runtime-action="ritual-companions" data-actor-uuid="${actor.uuid}" data-effect-id="${effect.id}"><i class="fa-solid fa-paw"></i> Daily preparations: a master's check (target the master and its companion)</button>`);
                 }
                 if (action.type === "expose") {
                     // (A creature exposed to the ritual's disease: its save, then the stage the text gives — a critical failure one later.)
-                    const result = await this.ritualExpose(actor, { block: data.affliction, dc: data.affliction.save.dc ?? await saveDC(), stage: action.stage, spell: plan.source.name, castRank, sourceActor, itemOrSource });
+                    const result = await this.ritualExpose(actor, { block: data.affliction, dc: data.affliction.save.dc ?? await saveDC(), stage: action.stage, spell: plan.source.name, castRank, sourceActor, itemOrSource, gmOnly: !!options.gmOnly, touch });
                     applied.push({ actorUuid: actor.uuid, kind: "expose", ...result });
                     lines.push(`<p>${escapeHTML(actor.name)}: ${escapeHTML(result.label)}</p>`);
                 }
@@ -8104,9 +8132,10 @@ export class EffectRuntime {
                     const carried = { spell: plan.source.name, block: data.affliction, dc, castRank, virulent: !!action.virulent, stageOverride: action.stageOverride ?? null, castId: castInstanceId,
                         itemUuid: itemOrSource?.uuid ?? null, radius: action.radius ?? null, arthropods: action.arthropods ?? null };
                     let hive = null;
-                    if (action.hive) hive = await this.#ritualHive(actor, action.hive, { castId: castInstanceId, spell: plan.source.name, position: options.hivePosition ?? null });
+                    if (action.hive) hive = await this.#ritualHive(actor, action.hive, { castId: castInstanceId, spell: plan.source.name, position: options.hivePosition ?? null, touch });
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: ${action.type === "carrier" ? "the plague shots" : "the infestation"}`, rules: [], seconds: action.seconds || 3600, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId }, ritualCarrier: carried, ...(hive ? { summon: { castId: castInstanceId, actorUuid: hive.actor.uuid, tokenUuid: hive.token.uuid, conjuredBy: itemOrSource?.uuid ?? plan.source.uuid } } : {}) },
+                        flags: { ritualDegrees: castFlag(castInstanceId), ritualCarrier: carried, ...(hive ? { summon: { castId: castInstanceId, actorUuid: hive.actor.uuid, tokenUuid: hive.token.uuid, conjuredBy: itemOrSource?.uuid ?? plan.source.uuid } } : {}) },
                         description: `<p>${escapeHTML(data.affliction.name)} (${escapeHTML(data.affliction.save.statistic)} DC ${dc}${action.virulent ? ", virulent" : ""}${action.stageOverride ? `, ${Object.entries(action.stageOverride).map(([stage, what]) => `stage ${stage} ${what}`).join(", ")}` : ""}).</p>` });
                     const button = (runtimeAction, icon, label) => `<button type="button" class="pf2e-auto-runtime-button" data-repeatable="true" data-runtime-action="${runtimeAction}" data-actor-uuid="${actor.uuid}" data-effect-id="${effect.id}"><i class="fa-solid ${icon}"></i> ${escapeHTML(label)}</button>`;
                     const controls = action.type === "carrier" ? [button("ritual-expose", "fa-bullseye", `A plague shot hit: expose the targeted creatures (within ${action.radius} feet of the impact)`)]
@@ -8121,14 +8150,15 @@ export class EffectRuntime {
                     // the others are cast at once, unless the creature picks one.
                     const spells = action.spells.map(spell => ({ ...spell, rank: spell.rank ?? castRank }));
                     const skill = await ritualSkill();
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: the spells cast`, rules: [], seconds: 86400, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId }, ritualCast: { spell: plan.source.name, casterUuid: sourceActor.uuid, skill, spells, choose: action.choose ?? null, used: [] } },
+                        flags: { ritualDegrees: castFlag(castInstanceId), ritualCast: { spell: plan.source.name, casterUuid: sourceActor.uuid, skill, spells, choose: action.choose ?? null, used: [] } },
                         description: `<p>${escapeHTML(spells.map(spell => `${spell.name} (rank ${spell.rank})`).join(", "))}${action.choose ? `: ${action.choose} of them, the creature's choice` : ""}; the counteract modifier is ${escapeHTML(sourceActor.name)}'s ${escapeHTML(skill)}.</p>` });
                     const buttons = [];
                     for (const [index, spell] of spells.entries()) {
                         const document = await fromUuid(spell.uuid);
                         const care = document && this.care?.supports(await this.compile(document));
-                        if (!action.choose && !care) { await this.ritualCast(effect, index, { castInstanceId }); continue; }
+                        if (!action.choose && !care) { await this.ritualCast(effect, index, { castInstanceId, handoff: options.handoff }); continue; }
                         buttons.push(`<button type="button" class="pf2e-auto-runtime-button" data-repeatable="true" data-runtime-action="ritual-cast" data-option="${index}" data-actor-uuid="${actor.uuid}" data-effect-id="${effect.id}"><i class="fa-solid fa-mug-hot"></i> ${escapeHTML(spell.name)} (rank ${spell.rank}) on ${escapeHTML(actor.name)}</button>`);
                     }
                     applied.push({ actorUuid: actor.uuid, kind: "cast", uuid: effect.uuid, buttons: buttons.length });
@@ -8136,8 +8166,9 @@ export class EffectRuntime {
                 }
                 if (action.type === "mark") {
                     const threshold = action.rankAbove ? ` (an effect needs a counteract rank of at least ${castRank + action.rankAbove})` : "";
+                    touch();
                     const effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: ${action.name}`, rules: [], seconds: action.seconds ?? 0, sourceActor, itemOrSource,
-                        flags: { ritualDegrees: { castId: castInstanceId }, ...(action.strain ? { ritualStrain: { ...action.strain, spell: plan.source.name, lock: null } } : {}) },
+                        flags: { ritualDegrees: castFlag(castInstanceId), ...(action.strain ? { ritualStrain: { ...action.strain, spell: plan.source.name, lock: null } } : {}) },
                         description: `<p>${escapeHTML(action.text)}${escapeHTML(threshold)}</p>` });
                     applied.push({ actorUuid: actor.uuid, kind: "mark", name: action.name, uuid: effect.uuid, seconds: action.seconds ?? 0 });
                     lines.push(`<p>${escapeHTML(actor.name)}: ${escapeHTML(action.name)}${escapeHTML(threshold)}${action.seconds ? ` for ${span(action.seconds)}` : ""}.</p>`);
@@ -8150,26 +8181,28 @@ export class EffectRuntime {
                 const victims = whom(action.who);
                 if (!victims.length) continue;
                 const roll = await new DamageRoll(`{${action.formula}[${action.damageType}]}`).evaluate();
-                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: the backlash` }); } catch (_) {}
+                try { await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: `<strong>${escapeHTML(plan.source.name)}</strong>: the backlash` }, gmRoll); } catch (_) {}
                 // (Every save before any damage: one that can't be rolled stops it first.)
                 const multipliers = new Map();
                 if (action.save) for (const actor of victims) {
-                    const save = await actor.saves?.[action.save.statistic]?.roll({ dc: { value: action.save.dc }, item: itemOrSource ?? undefined, skipDialog: true });
+                    const save = await actor.saves?.[action.save.statistic]?.roll({ dc: { value: action.save.dc }, item: itemOrSource ?? undefined, skipDialog: true, ...gmRoll });
                     const taken = [2, 1, 0.5, 0][Number(save?.degreeOfSuccess ?? -1)];
                     if (taken === undefined) throw new Error(`${actor.name}'s save wasn't rolled.`);
+                    touch();
                     multipliers.set(actor, taken);
                 }
                 for (const actor of victims) {
                     const multiplier = multipliers.get(actor) ?? 1;
                     if (!multiplier) { lines.push(`<p>${escapeHTML(actor.name)}: no damage (its save).</p>`); continue; }
                     const token = actor.getActiveTokens?.(true, true)?.[0];
-                    const receipt = await applyDamageWithReceipt(actor, { damage: multiplier === 1 ? roll : roll.alter(multiplier, 0), token: token ?? undefined, item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
+                    touch();
+                    const receipt = await applyDamageWithReceipt(actor, { gmOnly: !!options.gmOnly, damage: multiplier === 1 ? roll : roll.alter(multiplier, 0), token: token ?? undefined, item: itemOrSource ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
                     applied.push({ actorUuid: actor.uuid, kind: "damage", damage: receipt.damage, multiplier });
                     lines.push(`<p>${escapeHTML(actor.name)}: ${receipt.damage} ${escapeHTML(action.damageType)} damage.</p>`);
                 }
             }
         }
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flags: { [MODULE_ID]: { kind: "ritual-degrees", castInstanceId, degree } },
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), ...gmCard, flags: { [MODULE_ID]: { kind: "ritual-degrees", castInstanceId, degree } },
             content: `<section class="pf2e-auto-runtime-card"><header><strong>${escapeHTML(plan.source.name)}: ${escapeHTML(labels[degree])}</strong></header>${lines.join("") || "<p>The ritual has no effect.</p>"}`
                 + data.notes.map(note => `<p class="pf2e-auto-gm-reminder">${escapeHTML(note)}</p>`).join("") + (data.cost ? `<p class="pf2e-auto-gm-reminder">Cost: ${escapeHTML(data.cost)}.</p>` : "") + `</section>` }); } catch (_) {}
         if (options.sourceMessageId) try { await game.messages.get(options.sourceMessageId)?.setFlag(MODULE_ID, "resolvedCast", { castInstanceId, resolutionKind: "ritual-degrees" }); } catch (_) {}
@@ -8204,10 +8237,11 @@ export class EffectRuntime {
      * A creature exposed to a ritual's disease: its save against the DC; a failure starts it at the stated stage (a critical failure one later), handed to Pseudo
      * Afflictions as its own Effect; a disease or curse it already has is unaffected by a new exposure, a poison advances.
      */
-    async ritualExpose(actor, { block, dc, stage = 1, virulent = false, stageOverride = null, spell, castRank, sourceActor, itemOrSource }) {
-        const roll = await actor.saves?.[block.save.statistic]?.roll({ dc: { value: dc }, item: itemOrSource ?? undefined, extraRollOptions: block.traits.map(trait => `item:trait:${trait}`), skipDialog: true });
+    async ritualExpose(actor, { block, dc, stage = 1, virulent = false, stageOverride = null, spell, castRank, sourceActor, itemOrSource, gmOnly = false, touch = () => {} }) {
+        const roll = await actor.saves?.[block.save.statistic]?.roll({ dc: { value: dc }, item: itemOrSource ?? undefined, extraRollOptions: block.traits.map(trait => `item:trait:${trait}`), skipDialog: true, ...privacy(gmOnly).roll });
         const degree = ["criticalFailure", "failure", "success", "criticalSuccess"][Number(roll?.degreeOfSuccess ?? -1)];
         if (!degree) throw new Error(`${actor.name}'s save wasn't rolled.`);
+        touch();
         if (degree === "success" || degree === "criticalSuccess") return { degree, status: "resisted", label: `${block.save.statistic} save ${degree === "success" ? "success" : "critical success"}: not afflicted.` };
         const existing = actor.itemTypes.effect.find(effect => effect.flags?.[MODULE_ID]?.ritualAffliction?.key === block.name);
         if (existing) {
@@ -8223,14 +8257,16 @@ export class EffectRuntime {
         if (block.onset) { if (begin > 1) source.flags["pseudo-afflictions"].startStage = begin + 1; }
         else { source.system.badge.value = begin; source.system.badge.label = source.system.badge.labels[begin - 1]; }
         const [effect] = await actor.createEmbeddedDocuments("Item", [source]);
+        if (!effect) throw new Error(`${actor.name}: ${block.name} couldn't be added.`);
         return { degree, status: "afflicted", stage: begin, effectUuid: effect.uuid, label: `${block.save.statistic} save ${degree === "failure" ? "failure" : "critical failure"}: ${block.name}${block.onset ? ` (onset, then stage ${begin})` : ` stage ${begin}`}.` };
     }
 
     /** A ritual's hive (Mosquito Blight): a token beside the caster with the text's Hardness (as resistance to all damage) and Hit Points; at 0 HP the ritual ends later. */
-    async #ritualHive(caster, hive, { castId, spell, position }) {
+    async #ritualHive(caster, hive, { castId, spell, position, touch = () => {} }) {
         const casterToken = caster.getActiveTokens?.(true, true)?.[0];
         if (!casterToken) throw new Error(`${spell}: ${caster.name} needs a token on the scene for the hive.`);
         const scene = casterToken.parent, size = scene.grid.size;
+        touch();
         const actor = await Actor.create({ name: `${spell}: the ritual hive`, type: "npc", img: "icons/svg/hive.svg",
             system: { attributes: { hp: { value: hive.hp, max: hive.hp }, ac: { value: 10 }, resistances: [{ type: "all-damage", value: hive.hardness }] }, traits: { value: [], size: { value: hive.size }, rarity: "common" } },
             flags: { [MODULE_ID]: { summoned: { castId, casterUuid: caster.uuid, spell, endsAtZero: true, endsAfter: hive.endsAfter } } } });
@@ -8244,6 +8280,7 @@ export class EffectRuntime {
     async ritualCarry(effectDocument, { arthropods = false, targets = [...game.user.targets] } = {}) {
         const data = effectDocument.flags?.[MODULE_ID]?.ritualCarrier;
         if (!data) throw new Error("This Effect carries no disease.");
+        const quiet = privacy(isGmOnly(effectDocument));
         const actors = targets.map(target => (target?.document ?? target)?.actor).filter(Boolean);
         if (!actors.length) throw new Error(`${data.spell}: target the creatures first.`);
         const sourceActor = effectDocument.actor, itemOrSource = data.itemUuid ? await fromUuid(data.itemUuid) : null;
@@ -8258,9 +8295,9 @@ export class EffectRuntime {
                 results.push({ actorUuid: actor.uuid, status: "bonus", uuid: bonus.uuid, label: `+${data.arthropods.bonus} status bonus while within the area.` });
                 continue;
             }
-            results.push({ actorUuid: actor.uuid, ...await this.ritualExpose(actor, { block: data.block, dc: data.dc, virulent: data.virulent, stageOverride: data.stageOverride, spell: data.spell, castRank: data.castRank, sourceActor, itemOrSource }) });
+            results.push({ actorUuid: actor.uuid, ...await this.ritualExpose(actor, { block: data.block, dc: data.dc, virulent: data.virulent, stageOverride: data.stageOverride, spell: data.spell, castRank: data.castRank, sourceActor, itemOrSource, gmOnly: isGmOnly(effectDocument) }) });
         }
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} — ${escapeHTML(result.label)}`).join("<br>")}</p>` }); } catch (_) {}
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), ...quiet.card, content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} — ${escapeHTML(result.label)}`).join("<br>")}</p>` }); } catch (_) {}
         return { status: "applied", results };
     }
 
@@ -8271,6 +8308,7 @@ export class EffectRuntime {
     async ritualSiege(effectDocument, { launch = false, targets = [...game.user.targets] } = {}) {
         const data = effectDocument.flags?.[MODULE_ID]?.ritualSiege;
         if (!data) throw new Error("This Effect secures no siege weapons.");
+        const quiet = privacy(isGmOnly(effectDocument));
         const actors = targets.map(target => (target?.document ?? target)?.actor).filter(Boolean);
         if (!actors.length) throw new Error(`${data.spell}: target the creatures first.`);
         const sourceActor = effectDocument.actor, itemOrSource = data.itemUuid ? await fromUuid(data.itemUuid) : null;
@@ -8282,7 +8320,7 @@ export class EffectRuntime {
                 results.push({ actorUuid: actor.uuid, status: "fortune", uuid: effect.uuid, label: "rolls its save twice, keeping the better" });
                 continue;
             }
-            const roll = await actor.saves?.[data.commandeer.statistic]?.roll({ dc: { value: data.commandeer.dc }, item: itemOrSource ?? undefined, skipDialog: true });
+            const roll = await actor.saves?.[data.commandeer.statistic]?.roll({ dc: { value: data.commandeer.dc }, item: itemOrSource ?? undefined, skipDialog: true, ...quiet.roll });
             const degree = Number(roll?.degreeOfSuccess ?? -1);
             if (degree < 0) throw new Error(`${actor.name}'s save wasn't rolled.`);
             if (degree >= 2) { results.push({ actorUuid: actor.uuid, status: "resisted", degree, label: "saves: operates it normally" }); continue; }
@@ -8293,7 +8331,7 @@ export class EffectRuntime {
                 description: "<p>Roll twice and take the worse result on any check to Load or Strike with the secured siege weapon (misfortune): turn on the toggle for those checks.</p>" });
             results.push({ actorUuid: actor.uuid, status: "misfortune", degree, uuid: effect.uuid, label: "fails: misfortune on its Load and Strike checks with it" });
         }
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} ${escapeHTML(result.label)}`).join("<br>")}</p>` }); } catch (_) {}
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), ...quiet.card, content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} ${escapeHTML(result.label)}`).join("<br>")}</p>` }); } catch (_) {}
         return { status: "applied", results };
     }
 
@@ -8301,6 +8339,7 @@ export class EffectRuntime {
     async ritualCompanions(effectDocument, { targets = [...game.user.targets] } = {}) {
         const data = effectDocument.flags?.[MODULE_ID]?.ritualCompanions;
         if (!data) throw new Error("This Effect turns no companions.");
+        const quiet = privacy(isGmOnly(effectDocument));
         const actors = targets.map(target => (target?.document ?? target)?.actor).filter(Boolean);
         const companion = actors.find(actor => actor.traits?.has?.("minion") ?? actor.system?.traits?.value?.includes("minion"));
         const master = actors.find(actor => actor !== companion);
@@ -8308,7 +8347,7 @@ export class EffectRuntime {
         const statistic = data.skills.map(slug => master.getStatistic?.(slug)).filter(Boolean).sort((left, right) => Number(right.mod ?? 0) - Number(left.mod ?? 0))[0];
         if (!statistic) throw new Error(`${data.spell}: ${master.name} has no ${data.skills.join(" or ")}.`);
         const itemOrSource = data.itemUuid ? await fromUuid(data.itemUuid) : null;
-        const roll = await statistic.check.roll({ dc: { value: data.dc }, skipDialog: true });
+        const roll = await statistic.check.roll({ dc: { value: data.dc }, skipDialog: true, ...quiet.roll });
         const degree = Number(roll?.degreeOfSuccess ?? -1);
         if (degree < 0) throw new Error(`${master.name}'s check wasn't rolled.`);
         if (degree >= 2) return { status: "kept", degree, skill: statistic.slug };
@@ -8322,6 +8361,7 @@ export class EffectRuntime {
         const data = effectDocument.flags?.[MODULE_ID]?.ritualArea;
         const control = data?.controls?.find(entry => entry.key === key);
         if (!control) throw new Error("This Effect has no such control.");
+        const quiet = privacy(isGmOnly(effectDocument));
         const actors = targets.map(target => (target?.document ?? target)?.actor).filter(Boolean);
         if (!actors.length) throw new Error(`${data.spell}: target the creatures first.`);
         const itemOrSource = data.itemUuid ? await fromUuid(data.itemUuid) : null;
@@ -8330,7 +8370,7 @@ export class EffectRuntime {
             const living = (actor.modeOfBeing ?? "living") === "living", undead = actor.traits?.has?.("undead") ?? false;
             if ((control.living && !living) || (control.kind === "save-increase" && !living) || (control.trait && !(actor.traits?.has?.(control.trait) ?? false))) { results.push({ actorUuid: actor.uuid, status: "not affected" }); continue; }
             if (control.kind === "save-increase") {
-                const roll = await actor.saves?.[control.statistic]?.roll({ dc: { value: data.dc }, item: itemOrSource ?? undefined, skipDialog: true });
+                const roll = await actor.saves?.[control.statistic]?.roll({ dc: { value: data.dc }, item: itemOrSource ?? undefined, skipDialog: true, ...quiet.roll });
                 const degree = Number(roll?.degreeOfSuccess ?? -1);
                 if (degree < 0) throw new Error(`${actor.name}'s save wasn't rolled.`);
                 if (degree >= 2) { results.push({ actorUuid: actor.uuid, status: "resisted", degree }); continue; }
@@ -8344,7 +8384,7 @@ export class EffectRuntime {
                 flags: { summonLinked: data.castId }, description: `<p>${escapeHTML(control.text)} (Delete this when the creature leaves the area.)</p>` });
             results.push({ actorUuid: actor.uuid, status: "effect", uuid: effect.uuid });
         }
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: effectDocument.actor }), content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} — ${escapeHTML(result.status)}${result.value ? ` (${control.condition} ${result.value})` : ""}`).join("<br>")}</p>` }); } catch (_) {}
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: effectDocument.actor }), ...quiet.card, content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} — ${escapeHTML(result.status)}${result.value ? ` (${control.condition} ${result.value})` : ""}`).join("<br>")}</p>` }); } catch (_) {}
         return { status: "applied", results };
     }
 
@@ -8352,6 +8392,7 @@ export class EffectRuntime {
     async ritualWard(effectDocument, { targets = [...game.user.targets] } = {}) {
         const data = effectDocument.flags?.[MODULE_ID]?.ritualWard;
         if (!data) throw new Error("This Effect holds no ward.");
+        const quiet = privacy(isGmOnly(effectDocument));
         const actors = targets.map(target => (target?.document ?? target)?.actor).filter(Boolean);
         if (!actors.length) throw new Error(`${data.spell}: target the creature trying to leave.`);
         const itemOrSource = data.itemUuid ? await fromUuid(data.itemUuid) : null;
@@ -8359,7 +8400,7 @@ export class EffectRuntime {
         for (const actor of actors) {
             const waiting = actor.itemTypes.effect.find(effect => effect.flags?.[MODULE_ID]?.ritualWardHeld === effectDocument.uuid);
             if (waiting) { results.push({ actorUuid: actor.uuid, status: "waiting", label: `can't try to leave again yet (${waiting.name})` }); continue; }
-            const roll = await actor.saves?.[data.statistic]?.roll({ dc: { value: data.dc }, item: itemOrSource ?? undefined, skipDialog: true });
+            const roll = await actor.saves?.[data.statistic]?.roll({ dc: { value: data.dc }, item: itemOrSource ?? undefined, skipDialog: true, ...quiet.roll });
             const degree = Number(roll?.degreeOfSuccess ?? -1);
             if (degree < 0) throw new Error(`${actor.name}'s save wasn't rolled.`);
             if (degree >= 2) { results.push({ actorUuid: actor.uuid, status: "left", degree, label: "leaves freely" }); continue; }
@@ -8367,7 +8408,7 @@ export class EffectRuntime {
                 description: `<p>It can't move out of the warded area, and can't try to leave again until this ends.</p>` });
             results.push({ actorUuid: actor.uuid, status: "held", degree, uuid: held.uuid, label: "is held: it can't leave, and can't try again until its Effect ends" });
         }
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: effectDocument.actor }), content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} ${escapeHTML(result.label)}`).join("<br>")}</p>` }); } catch (_) {}
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: effectDocument.actor }), ...quiet.card, content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${results.map(result => `${escapeHTML(fromUuidSync(result.actorUuid)?.name ?? "")} ${escapeHTML(result.label)}`).join("<br>")}</p>` }); } catch (_) {}
         return { status: "applied", results };
     }
 
@@ -8387,6 +8428,7 @@ export class EffectRuntime {
             const centre = options.position ?? (casterToken ? { x: casterToken.x + casterToken.width * size / 2, y: casterToken.y + casterToken.height * size / 2 } : null);
             if (!centre) throw new Error(`${plan.source.name}: select the area's region, or give the caster a token.`);
             const radius = feet / scene.grid.distance * size;
+            options.onWrite?.();
             [region] = await scene.createEmbeddedDocuments("Region", [{ name: `${plan.source.name}: ${labels[choice]}`, color: "#8b6b3d", shapes: [{ type: "circle", x: centre.x, y: centre.y, radiusX: radius, radiusY: radius, radius, rotation: 0, hole: false }],
                 flags: { [MODULE_ID]: { ritualTerrain: castInstanceId } } }]);
             created = true;
@@ -8396,6 +8438,7 @@ export class EffectRuntime {
         if (choice === "roughen") {
             const already = options.alreadyDifficult ?? (region.behaviors?.some(behavior => behavior.type === "modifyMovementCost" && Object.values(behavior.system?.difficulties ?? {}).some(value => Number(value) >= 2))
                 || await foundry.applications.api.DialogV2.confirm({ window: { title: plan.source.name }, content: "<p>Is the area already difficult terrain?</p>", rejectClose: false }));
+            options.onWrite?.();
             const [behavior] = await region.createEmbeddedDocuments("RegionBehavior", [{ name: `${plan.source.name}: ${already ? "greater difficult" : "difficult"} terrain`, type: "modifyMovementCost", system: { difficulties: terrainDifficulties(["walk"], already ? 3 : 2) } }]);
             behaviors.push(behavior.uuid);
         }
@@ -8404,6 +8447,7 @@ export class EffectRuntime {
             for (const behavior of terrain) {
                 const before = foundry.utils.deepClone(behavior.system.difficulties ?? {});
                 const eased = Object.fromEntries(Object.entries(before).map(([type, value]) => [type, Math.max(1, Number(value) - 1)]));
+                options.onWrite?.();
                 await behavior.update({ "system.difficulties": eased });
                 restore.push({ uuid: behavior.uuid, difficulties: before });
             }
@@ -8411,8 +8455,9 @@ export class EffectRuntime {
         }
         let effect = null;
         if (action.seconds || choice === "remove") {
+            options.onWrite?.();
             effect = await this.#ruleEffect(actor, { name: `${plan.source.name}: ${labels[choice]}`, rules: [], seconds: action.seconds || 86400, sourceActor, itemOrSource,
-                flags: { ritualDegrees: { castId: castInstanceId }, ritualTerrain: { spell: plan.source.name, choice, regionUuid: region.uuid, created: created && !!action.seconds, behaviors: action.seconds ? behaviors : [], restore: action.seconds ? restore : [], crater: action.crater ?? null } },
+                flags: { ritualDegrees: { castId: castInstanceId, ...(options.gmOnly ? { gmOnly: true } : {}) }, ritualTerrain: { spell: plan.source.name, choice, regionUuid: region.uuid, created: created && !!action.seconds, behaviors: action.seconds ? behaviors : [], restore: action.seconds ? restore : [], crater: action.crater ?? null } },
                 description: `<p>${escapeHTML(labels[choice])}${action.seconds ? "; restored when this ends" : " (permanent)"}.</p>` });
         }
         if (choice === "remove" && effect) lines.push(`<button type="button" class="pf2e-auto-runtime-button" data-repeatable="true" data-runtime-action="ritual-fall" data-actor-uuid="${actor.uuid}" data-effect-id="${effect.id}"><i class="fa-solid fa-person-falling"></i> Creatures fell into the ${action.crater}-foot crater (target them)</button>`);
@@ -8430,7 +8475,7 @@ export class EffectRuntime {
         const results = [];
         for (const actor of actors) {
             const token = actor.getActiveTokens?.(true, true)?.[0];
-            const receipt = await applyDamageWithReceipt(actor, { damage: roll, token: token ?? undefined, item: undefined, rollOptions: new Set(["falling"]), skipIWR: false }, randomID());
+            const receipt = await applyDamageWithReceipt(actor, { gmOnly: isGmOnly(effectDocument), damage: roll, token: token ?? undefined, item: undefined, rollOptions: new Set(["falling"]), skipIWR: false }, randomID());
             if (!actor.hasCondition?.("prone")) await actor.increaseCondition("prone");
             results.push({ actorUuid: actor.uuid, damage: receipt.damage });
         }
@@ -8449,12 +8494,13 @@ export class EffectRuntime {
 
     /** The ritual's hive removed or destroyed: the ritual's Effect ends after the text's delay. */
     async ritualHiveGone(effectDocument) {
+        const quiet = privacy(isGmOnly(effectDocument));
         const summon = effectDocument.flags?.[MODULE_ID]?.summon;
         const hive = summon ? await fromUuid(summon.actorUuid) : null;
         const after = Number(hive?.flags?.[MODULE_ID]?.summoned?.endsAfter ?? 3600);
         await effectDocument.update({ "system.duration": { value: Math.max(1, Math.round(after / 3600)), unit: after % 3600 === 0 ? "hours" : "minutes", expiry: "turn-start", sustained: false, ...(after % 3600 ? { value: Math.round(after / 60) } : {}) },
             "system.start": { value: game.time.worldTime, initiative: null } });
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: effectDocument.actor }), content: `<p><strong>${escapeHTML(effectDocument.name)}</strong>: the hive is gone; the ritual ends in ${after % 3600 ? `${after / 60} minutes` : `${after / 3600} hour${after === 3600 ? "" : "s"}`}.</p>` }); } catch (_) {}
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: effectDocument.actor }), ...quiet.card, content: `<p><strong>${escapeHTML(effectDocument.name)}</strong>: the hive is gone; the ritual ends in ${after % 3600 ? `${after / 60} minutes` : `${after / 3600} hour${after === 3600 ? "" : "s"}`}.</p>` }); } catch (_) {}
         return { status: "ending", seconds: after };
     }
 
@@ -8473,10 +8519,11 @@ export class EffectRuntime {
         // (The compendium spell as cast by the ritual's caster at the stated rank, the primary skill its spellcasting statistic.)
         const cast = Object.create(spell, { actor: { value: caster }, rank: { value: entry.rank }, spellcasting: { value: { statistic, counteraction: statistic } } });
         const plan = await this.compile(spell);
+        const gmOnly = isGmOnly(effectDocument);
         const token = effectDocument.actor.getActiveTokens?.(true, true)?.[0] ?? null;
         if (!token) throw new Error(`${data.spell}: ${effectDocument.actor.name} needs a token on the scene.`);
-        const result = this.care?.supports(plan) ? await this.care.start(cast, plan, { sourceActor: caster, castRank: entry.rank, targets: [token], ...(options.choices ? { choices: options.choices } : {}) })
-            : await this.execute(cast, { sourceActor: caster, castRank: entry.rank, targets: [token], plan, skipConfirmation: true, ...(options.castInstanceId ? { castInstanceId: options.castInstanceId } : {}) });
+        const result = this.care?.supports(plan) ? await this.care.start(cast, plan, { sourceActor: caster, castRank: entry.rank, targets: [token], gmOnly, ...(options.choices ? { choices: options.choices } : {}) })
+            : await this.execute(cast, { sourceActor: caster, castRank: entry.rank, targets: [token], plan, skipConfirmation: true, gmOnly, handoff: gmOnly || !!options.handoff, ...(options.castInstanceId ? { castInstanceId: options.castInstanceId } : {}) });
         if (result?.status !== "cancelled" && !data.used.includes(index)) await effectDocument.setFlag(MODULE_ID, "ritualCast.used", [...data.used, index]);
         return result;
     }
@@ -8488,6 +8535,7 @@ export class EffectRuntime {
     async ritualStrain(effectDocument, { end = false } = {}) {
         const data = effectDocument.flags?.[MODULE_ID]?.ritualStrain;
         if (!data) throw new Error("This Effect carries no obligation.");
+        const quiet = privacy(isGmOnly(effectDocument));
         const actor = effectDocument.actor, slug = data.name.toLowerCase();
         if (end) {
             await effectDocument.setFlag(MODULE_ID, "ritualStrain.lock", null);
@@ -8501,7 +8549,7 @@ export class EffectRuntime {
         // (PF2e's increaseCondition adds to an existing value: the value set directly.)
         const existing = actor.getCondition?.(slug);
         if (value > current) await (existing ? existing.update({ "system.value.value": value }) : actor.increaseCondition(slug, { value }));
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${escapeHTML(actor.name)} couldn't follow it — ${escapeHTML(data.name)} ${value}${value === data.max && value === current ? " (its maximum)" : ""}.</p>` }); } catch (_) {}
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), ...quiet.card, content: `<p><strong>${escapeHTML(data.spell)}</strong>: ${escapeHTML(actor.name)} couldn't follow it — ${escapeHTML(data.name)} ${value}${value === data.max && value === current ? " (its maximum)" : ""}.</p>` }); } catch (_) {}
         return { status: "strained", value };
     }
 
@@ -11426,6 +11474,7 @@ export class EffectRuntime {
             for (const actor of actors) {
                 const source = prepareSpellNoteEffectSource(note, { text, castId: castInstanceId, castRank, effectStart, img: itemOrSource?.img ?? null,
                     sourceActorUuid: sourceActor.uuid, sourceItemUuid: itemOrSource?.uuid ?? null, sourceItemName: plan.source.name, targetActorUuid: actor.uuid });
+                options.onWrite?.();
                 const [effect] = await actor.createEmbeddedDocuments("Item", [source]);
                 if (!effect) throw new Error(`${plan.source.name}: its note couldn't be added to ${actor.name}.`);
                 created.push({ actorUuid: actor.uuid, effectUuid: effect.uuid, name: source.name });
@@ -11452,7 +11501,7 @@ export class EffectRuntime {
             + (note.gmHandled.notes ?? []).map(text => `<p class="pf2e-auto-gm-reminder">${escapeHTML(text)}</p>`).join("") : "";
         try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content: `<h3>${escapeHTML(plan.source.name)} — note</h3>${lines}${counteractLine}${gmOptionLines}`,
             // (A GM's ritual: its text to the GM only.)
-            ...(note.gmRitual || note.gmHandled ? { whisper: ChatMessage.getWhisperRecipients("GM").map(user => user.id) } : {}),
+            ...(note.gmRitual || note.gmHandled || options.gmOnly ? { whisper: ChatMessage.getWhisperRecipients("GM").map(user => user.id) } : {}),
             flags: { [MODULE_ID]: { kind: "spell-note", castInstanceId, environment: note.environment === true,
                 ...(gmOptions.length ? { gmOptions: { castRank, dc: Number(options.dc ?? itemOrSource?.spellcasting?.statistic?.dc?.value ?? NaN) || null, sourceActorUuid: sourceActor.uuid,
                     sourceItemUuid: itemOrSource?.uuid ?? null, spellSource: typeof itemOrSource?.toObject === "function" ? itemOrSource.toObject() : clone(itemOrSource ?? null), spellName: plan.source.name, options: clone(gmOptions) } } : {}),
@@ -12033,6 +12082,7 @@ export class EffectRuntime {
     async #executeRitualOutcome(itemOrSource, plan, sourceActor, options) {
         const data = plan.resolution.ritualOutcome;
         if (!game.user.isGM) throw new Error(`${plan.source.name}: the GM confirms a ritual's outcome.`);
+        const { card: gmCard, roll: gmRoll } = privacy(options.gmOnly), touch = () => options.onWrite?.();
         const labels = { criticalSuccess: "Critical Success", success: "Success", failure: "Failure", criticalFailure: "Critical Failure" };
         const degree = options.degree ?? await foundry.applications.api.DialogV2.wait({ window: { title: `${plan.source.name} — the outcome` },
             content: `<p>The primary check (${escapeHTML(data.primary)}), with the secondary casters' checks applied: which result?</p>`,
@@ -12088,6 +12138,7 @@ export class EffectRuntime {
             }
             for (const { actor, item } of chosen) {
                 if (!actor.items.get(item.id)) continue;
+                touch();
                 await item.delete();
                 applied.push({ actorUuid: actor.uuid, kind: "cured", name: item.name });
             }
@@ -12113,11 +12164,14 @@ export class EffectRuntime {
             let negated = false, dc = Number.isFinite(options.dc) ? options.dc : null;
             if (outcome.base === true && data.base.negateSave) {
                 const willing = options.willing ?? await foundry.applications.api.DialogV2.confirm({ window: { title: plan.source.name }, content: `<p>Is ${escapeHTML(target.name)} willing to accept the ritual?</p>`, rejectClose: false });
+                // (The question closed: nothing decided.)
+                if (willing == null) return { status: "cancelled", plan };
                 if (!willing) {
                     dc = await askDC();
-                    const roll = await target.saves?.[data.base.negateSave.statistic]?.roll({ dc: { value: dc }, skipDialog: true });
+                    const roll = await target.saves?.[data.base.negateSave.statistic]?.roll({ dc: { value: dc }, skipDialog: true, ...gmRoll });
                     const degree = Number(roll?.degreeOfSuccess ?? -1);
                     if (degree < 0) throw new Error(`${target.name}'s save wasn't rolled.`);
+                    touch();
                     negated = degree >= 2;
                     applied.push({ actorUuid: target.uuid, kind: "negate", degree });
                 }
@@ -12133,6 +12187,7 @@ export class EffectRuntime {
                 const template = game.pf2e.ConditionManager.getCondition(attitude);
                 const conditionUuid = template._stats?.compendiumSource ?? `Compendium.pf2e.conditionitems.Item.${template.id}`;
                 const label = `${template.name} toward ${sourceActor.name}`;
+                touch();
                 const [effect] = await target.createEmbeddedDocuments("Item", [{ name: `${plan.source.name}: ${label}`, type: "effect", img: itemOrSource?.img ?? template.img,
                     flags: { [MODULE_ID]: { ritualHold: { castId } } },
                     system: { duration: { value: days, unit: "days", expiry: "turn-start", sustained: false }, level: { value: castRank }, fromSpell: true,
@@ -12161,6 +12216,7 @@ export class EffectRuntime {
             if (!this.ongoing) throw new Error(`${plan.source.name} needs the ongoing spell manager.`);
             const rules = [{ key: "FlatModifier", selector: "athletics", slug: "ritual-climb-dc", type: "untyped", value: -outcome.climb.increase, predicate: ["action:climb"], label: `${plan.source.name} (Climb DC +${outcome.climb.increase})` }];
             if (outcome.climb.dropOnFailure) rules.push({ key: "Note", selector: "athletics", predicate: ["action:climb"], outcome: ["failure", "criticalFailure"], title: plan.source.name, text: "The creature drops anything it is carrying." });
+            touch();
             const started = await this.ongoing.startAreaRules({ spellName: plan.source.name, sourceActorUuid: sourceActor.uuid, sourceItemUuid: itemOrSource?.uuid ?? null, castRank, region,
                 durationSeconds: data.duration.days * 86400, areaRules: { name: `${plan.source.name}: slick ${outcome.climb.surface}`, rules,
                     description: `<p>${escapeHTML(outcome.climb.sourceText)}</p><p>(The DC's increase is a penalty to this creature's Climb checks while it's in the area.)</p>` } });
@@ -12174,6 +12230,7 @@ export class EffectRuntime {
             dc ??= await foundry.applications.api.DialogV2.prompt({ window: { title: `${plan.source.name} — the ritual's casting DC` }, content: `<label>The ritual's casting DC <input type="number" name="dc" min="1"></label>`,
                 ok: { label: "Confirm", callback: (_event, button) => Number(button.form.elements.dc.value) }, rejectClose: false });
             if (!Number.isFinite(dc) || dc < 1) throw new Error(`${plan.source.name}: the GM gives the ritual's casting DC.`);
+            touch();
             const journal = await this.ongoing.begin({ castId, name: plan.source.name, kind: "native", sourceActorUuid: sourceActor.uuid, sourceItemUuid: itemOrSource?.uuid ?? null,
                 recipientUuids: casters.map(actor => actor.uuid), maximumAt: (game.time?.worldTime ?? 0) + outcome.slip.days * 86400, endsAtMaximum: true, castRank,
                 ritualSlip: { casters: casters.map(actor => actor.uuid), dc, save: outcome.slip.save, skill: outcome.slip.skill, prone: outcome.slip.prone, seen: [], ...(options.gmOnly ? { gmOnly: true } : {}) } });
@@ -12194,9 +12251,10 @@ export class EffectRuntime {
         const lockedBy = new Map();
         for (const save of outcome.casterSaves ?? []) {
             for (const actor of casters) {
-                const roll = await actor.saves?.[save.statistic]?.roll({ dc: { value: save.dc }, skipDialog: true });
+                const roll = await actor.saves?.[save.statistic]?.roll({ dc: { value: save.dc }, skipDialog: true, ...gmRoll });
                 const saved = Number(roll?.degreeOfSuccess ?? -1);
                 if (saved < 0) throw new Error(`${actor.name}'s save wasn't rolled.`);
+                touch();
                 const failed = saved < 2;
                 applied.push({ actorUuid: actor.uuid, kind: "save", degree: saved });
                 if (failed) lockedBy.set(actor.uuid, save.failure);
@@ -12214,12 +12272,14 @@ export class EffectRuntime {
                 if (lock) source.flags[MODULE_ID].ritualLock = { castId, slug: lock.slug, value: lock.value };
                 if (grant.endsAt) source.system.description.value = `${source.system.description?.value ?? ""}<p class="pf2e-auto-gm-reminder">Ends at the end of ${escapeHTML(grant.endsAt)}${grant.duration ? " if that comes first" : ""}: delete it then.</p>`;
                 if (grant.kindNote) source.system.description.value = `${source.system.description?.value ?? ""}<p>${escapeHTML(grant.kindNote)}</p>`;
+                touch();
                 const effect = await createNativeEffect(actor, source);
                 applied.push({ actorUuid: actor.uuid, kind: "effect", uuid: effect.uuid });
             }
         }
         for (const lock of outcome.casterLocks) {
             for (const actor of casters) {
+                touch();
                 // The condition granted at its value; PF2e keeps a granted condition while its granter exists (no reduction below it), and
                 // on the lock's end the condition is detached and recovers normally.
                 const [effect] = await actor.createEmbeddedDocuments("Item", [{ name: `${plan.source.name}: ${lock.slug} ${lock.value} (can't reduce)`, type: "effect", img: itemOrSource?.img ?? "icons/svg/skull.svg",
@@ -12233,7 +12293,7 @@ export class EffectRuntime {
         }
         const notes = [...outcome.notes, ...data.notes, ...(data.heightened && castRank >= data.heightened.minRank ? data.heightened.notes : [])];
         if (hold) lines.push(`<button type="button" class="pf2e-auto-ritual-end"><i class="fa-solid fa-hand"></i> Asked against its nature: ${escapeHTML(hold.name)}'s ${escapeHTML(hold.statistic[0].toUpperCase() + hold.statistic.slice(1))} save to end it${hold.penalty ? ` (${hold.penalty.value} ${escapeHTML(hold.penalty.type)})` : ""}</button>`);
-        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flags: { [MODULE_ID]: { kind: "ritual-outcome", castInstanceId: castId, degree, ...(hold ? { ritualEnd: { castId } } : {}) } },
+        try { await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), ...gmCard, flags: { [MODULE_ID]: { kind: "ritual-outcome", castInstanceId: castId, degree, ...(hold ? { ritualEnd: { castId } } : {}) } },
             content: `<section class="pf2e-auto-runtime-card"><header><strong>${escapeHTML(plan.source.name)} — ${labels[degree]}</strong></header><p>Casters: ${casters.map(actor => escapeHTML(actor.name)).join(", ")}.</p>${lines.map(line => `<p>${line}</p>`).join("")}${
                 outcome.casterEffects.map(grant => `<p>${escapeHTML(grant.sourceText)} (applied)</p>`).join("")}${outcome.casterLocks.map(lock => `<p>${escapeHTML(lock.sourceText.replace(/@UUID\[[^\]]+\]\{([^}]+)\}/g, "$1"))} (applied)</p>`).join("")}${
                 outcome.base === false && !outcome.casterEffects.length && !outcome.casterLocks.length ? "<p>The ritual has no effect.</p>" : ""}${notes.map(note => `<p class="pf2e-auto-gm-reminder">${escapeHTML(note)}</p>`).join("")}${data.cost ? `<p class="pf2e-auto-gm-reminder">Cost: ${escapeHTML(data.cost)}.</p>` : ""}</section>` }); } catch (_) {}
@@ -12253,7 +12313,7 @@ export class EffectRuntime {
             record.ritualSlip.seen.push({ actorUuid: token.actor.uuid, combatId: combat.id });
             await this.ongoing.save(journal, record);
             const slip = record.ritualSlip, title = word => word[0].toUpperCase() + word.slice(1);
-            return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: token.actor }), ...(slip.gmOnly ? { whisper: gmUserIds() } : {}), flags: { [MODULE_ID]: { ritualSlip: { castId: record.castId, actorUuid: token.actor.uuid } } },
+            return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: token.actor }), ...privacy(slip.gmOnly).card, flags: { [MODULE_ID]: { ritualSlip: { castId: record.castId, actorUuid: token.actor.uuid } } },
                 content: `<section class="pf2e-auto-runtime-card"><header><strong>${escapeHTML(record.name)} — ${escapeHTML(token.actor.name)}</strong></header><p>The first move this encounter: a ${title(slip.save)} save or ${title(slip.skill)} check to Balance against DC ${slip.dc}, or fall Prone.</p><button type="button" class="pf2e-auto-ritual-slip" data-act="${slip.save}">${title(slip.save)}</button><button type="button" class="pf2e-auto-ritual-slip" data-act="${slip.skill}">${title(slip.skill)}</button><button type="button" class="pf2e-auto-ritual-slip" data-act="exempt">It Stepped or Crawled (no check)</button></section>` });
         }
         return null;
@@ -12274,7 +12334,7 @@ export class EffectRuntime {
         if (act !== "exempt") {
             if (![slip.save, slip.skill].includes(act)) throw new Error("Choose the save or the check.");
             const statistic = act === slip.save ? actor.saves?.[act] : actor.skills?.[act];
-            const roll = await withPrivacy(slip.gmOnly, [actor], () => statistic?.roll({ dc: { value: Number(slip.dc) }, skipDialog: true, ...(act === slip.skill ? { extraRollOptions: ["action:balance"] } : {}) }));
+            const roll = await statistic?.roll({ dc: { value: Number(slip.dc) }, skipDialog: true, ...privacy(slip.gmOnly).roll, ...(act === slip.skill ? { extraRollOptions: ["action:balance"] } : {}) });
             const degree = Number(roll?.degreeOfSuccess ?? -1);
             if (degree < 0) throw new Error(`${actor.name}'s check wasn't rolled.`);
             result = { act, degree, prone: degree < 2 };
@@ -12302,7 +12362,7 @@ export class EffectRuntime {
         }
         const penalty = record.ritualEnd.penalty;
         const modifiers = penalty ? [new game.pf2e.Modifier({ slug: "ritual-end-penalty", label: record.name, modifier: penalty.value, type: penalty.type })] : [];
-        const roll = await withPrivacy(record.ritualEnd.gmOnly, [target], () => target.saves?.[record.ritualEnd.statistic]?.roll({ dc: { value: dc }, modifiers, skipDialog: true }));
+        const roll = await target.saves?.[record.ritualEnd.statistic]?.roll({ dc: { value: dc }, modifiers, skipDialog: true, ...privacy(record.ritualEnd.gmOnly).roll });
         const ended = Number(roll?.degreeOfSuccess ?? 0) >= 2;
         if (ended) await this.ongoing.request("end", { castId: data.castId });
         return { degree: Number(roll?.degreeOfSuccess ?? -1), total: roll?.total ?? null, ended };
@@ -13309,13 +13369,6 @@ export class EffectRuntime {
     }
 
     async handleReceiptAction(button) {
-        // (A secret ritual's Effect: its controls' cards and rolls to the GMs, like the ritual's own.)
-        const owner = button.dataset.effectId ? await fromUuid(button.dataset.actorUuid) : null, held = owner?.items?.get?.(button.dataset.effectId);
-        if (!isGmOnly(held)) return await this.#receiptAction(button);
-        return await withPrivacy(true, [owner, held.system?.context?.origin?.actor, ...[...(game.user.targets ?? [])].map(target => target.actor)], () => this.#receiptAction(button));
-    }
-
-    async #receiptAction(button) {
         const actor = await fromUuid(button.dataset.actorUuid);
         // A spell's Strike (no Effect): PF2e's own Strike with the chosen weapon, at the button's multiple attack penalty.
         if (button.dataset.runtimeAction === "strike-ward") return await this.strikeWardRoll(actor, button.dataset.itemId, button.dataset.castId);

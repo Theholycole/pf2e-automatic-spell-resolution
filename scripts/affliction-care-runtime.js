@@ -139,19 +139,23 @@ async function counteractRoll(spell, dc, modifiers = [], { secret = false } = {}
     const statistic = spell.spellcasting?.counteraction ?? spell.spellcasting?.statistic;
     if (!statistic) throw new Error(`${spell.name}: the caster's counteract statistic is unavailable.`);
     // "The GM attempts a secret counteract check": a blind roll only the GM sees.
-    return statistic.check.roll({ dc: { value: dc }, item: spell, extraRollOptions: ["action:counteract"], skipDialog: true, ...(modifiers.length ? { modifiers } : {}), ...(secret ? { rollMode: "blindroll" } : {}) });
+    return statistic.check.roll({ dc: { value: dc }, item: spell, extraRollOptions: ["action:counteract"], skipDialog: true, ...(modifiers.length ? { modifiers } : {}), ...(secret ? { rollMode: "blindroll", messageMode: "blind" } : {}) });
 }
 
 export class AfflictionCareRuntime {
     // Whether the current cast's checks are secret (its result card is whispered to the GM).
-    #secret = false;
+    // (By cast, so another cast resolving meanwhile keeps its own.)
+    #secret = new WeakSet();
+    // A secret ritual's drink: every roll and card of its spells stays with the GMs.
+    #gmOnly = new WeakSet();
     supports(plan) { return isExecutableCarePlan(plan); }
 
     /** Choices may be passed programmatically; otherwise the GM is asked. */
-    async start(spell, plan, { sourceActor = spell.actor, castRank = spell.rank, targets = game.user.targets, choices = null } = {}) {
+    async start(spell, plan, { sourceActor = spell.actor, castRank = spell.rank, targets = game.user.targets, choices = null, gmOnly = false } = {}) {
         if (!game.user.isGM) throw new Error("The GM resolves affliction-care spells.");
         if (!isExecutableCarePlan(plan)) throw new Error(`${spell.name} is not an executable affliction-care plan.`);
-        this.#secret = [...(plan.resolution.operations ?? []), ...(plan.resolution.modes ?? []).flatMap(mode => mode.operations)].some(op => op.secret === true);
+        if (gmOnly) this.#gmOnly.add(spell);
+        if (gmOnly || [...(plan.resolution.operations ?? []), ...(plan.resolution.modes ?? []).flatMap(mode => mode.operations)].some(op => op.secret === true)) this.#secret.add(spell); else this.#secret.delete(spell);
         const tokens = [...targets];
         const recipient = plan.resolution.recipient ?? "target";
         // The caster's own care needs no target; a counteract against "the target" may name no creature (an area or item).
@@ -180,7 +184,7 @@ export class AfflictionCareRuntime {
         if (care.unwillingSave && choices.unwilling) {
             const dc = spell.spellcasting?.statistic?.dc?.value;
             if (!Number.isFinite(dc)) throw new Error(`${spell.name}: the caster's spell DC is unavailable.`);
-            const roll = await actor.saves[care.unwillingSave.statistic].roll({ dc: { value: dc }, item: spell, origin: sourceActor, skipDialog: true });
+            const roll = await actor.saves[care.unwillingSave.statistic].roll({ dc: { value: dc }, item: spell, origin: sourceActor, skipDialog: true, ...(gmOnly ? { rollMode: "gmroll", messageMode: "gm" } : {}) });
             results.push({ label: `Unwilling ${care.unwillingSave.statistic} save: ${DEGREES[roll.degreeOfSuccess]} (DC ${dc})`, status: "rolled" });
             if (roll.degreeOfSuccess >= 2) {
                 results.push({ label: `${spell.name} is negated.`, status: "negated" });
@@ -450,7 +454,7 @@ export class AfflictionCareRuntime {
                 }
                 for (const { candidate, dc, rank } of chosen) {
                     if (!Number.isFinite(dc) || !Number.isInteger(rank)) throw new Error(`${spell.name}: enter the counteract DC and rank of ${candidate.name}.`);
-                    const roll = await counteractRoll(spell, dc, modifiers, { secret: op.secret === true });
+                    const roll = await counteractRoll(spell, dc, modifiers, { secret: op.secret === true || this.#gmOnly.has(spell) });
                     const countered = counteracts(roll.degreeOfSuccess, castRank, rank);
                     out.push({ label: `${candidate.name}: counteract check vs DC ${dc}: ${DEGREES[roll.degreeOfSuccess]} (rank ${castRank} vs ${rank})`, status: "rolled" });
                     const outcome = care.counteractOutcome ?? {};
@@ -548,7 +552,7 @@ export class AfflictionCareRuntime {
         const content = `<section class="pf2e-auto-runtime-card"><header><strong>${esc(spell.name)}${actor ? ` — ${esc(actor.name)}` : actors ? ` — ${esc(actors.map(each => each.name).join(", "))}` : ""}</strong></header>
             <p>Cast at rank ${esc(castRank)}.</p><ul>${results.map(result => `<li>${result.status === "manual" ? "<strong>GM to apply:</strong> " : result.status === "note" ? "<strong>Caster:</strong> " : ""}${esc(result.label)}</li>`).join("")}</ul></section>`;
         // A secret check's outcome stays with the GM.
-        const secret = this.#secret;
+        const secret = this.#secret.has(spell);
         const message = await ChatMessage.create({ content, speaker: ChatMessage.getSpeaker({ actor: spell.actor }), ...(secret ? { whisper: ChatMessage.getWhisperRecipients("GM").map(user => user.id) } : {}),
             flags: { [MODULE_ID]: { afflictionCare: { spell: spell.uuid, actor: actor?.uuid ?? null, results } } } });
         return { status: "completed", results, message };
