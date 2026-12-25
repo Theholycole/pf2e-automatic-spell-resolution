@@ -1267,7 +1267,7 @@ async function postSplitSummary(state, caster, entries, render, casterToken) {
 export async function applyAreaFall(state) {
     const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
     const caster = await fromUuid(state.sourceActorUuid), spell = await castSpellDocument(state, caster);
-    const fell = [];
+    const fell = [], effectUse = `spell:${randomID()}`;
     for (const target of state.targets.filter(target => !target.excluded)) {
         const { actor, token } = await resolveTargetDocuments(target);
         const document = token?.document ?? token;
@@ -1277,7 +1277,7 @@ export async function applyAreaFall(state) {
         await document.update({ elevation: 0 });
         if (amount > 0) {
             const roll = await new DamageRoll(`${amount}[${state.areaFall.type}]`).evaluate();
-            await applyDamageKeepingHidden(actor, { damage: roll, token: document.object ?? document, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
+            await applyDamageKeepingHidden(actor, { damage: roll, effectUse, token: document.object ?? document, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
         }
         fell.push({ name: document.name || actor.name, hidden: tokenHidden(document), feet: elevation, amount });
     }
@@ -1293,10 +1293,10 @@ export async function applyBacklash(state) {
     if (entries.some(({ target, actor }) => targetParticipates(target) && isDead(actor))) return { status: "killed" };
     const DamageRoll = (CONFIG.Dice?.rolls ?? []).find(candidate => candidate?.name === "DamageRoll");
     const caster = await fromUuid(state.sourceActorUuid), spell = await castSpellDocument(state, caster);
-    const hit = [];
+    const hit = [], effectUse = `spell:${randomID()}`;
     const deal = async (actor, token, formula) => {
         const roll = await new DamageRoll(formula).evaluate();
-        await applyDamageKeepingHidden(actor, { damage: roll, token: token?.object ?? token ?? undefined, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
+        await applyDamageKeepingHidden(actor, { damage: roll, effectUse, token: token?.object ?? token ?? undefined, item: spell ?? undefined, rollOptions: new Set(["area-damage"]) });
         const document = token?.document ?? token ?? null;
         hit.push({ name: document?.name || actor.name, hidden: tokenHidden(document), amount: roll.total });
     };
