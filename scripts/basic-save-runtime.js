@@ -3263,8 +3263,9 @@ export class BasicSaveRuntime {
                 recipients.set(token.actor.uuid, { actor: token.actor, token });
             }
             const names = [];
+            const effectUse = `spell:${randomID()}`;
             for (const { actor, token } of recipients.values()) {
-                await applyDamageWithReceipt(actor, { damage: -amount, token: token ?? undefined, skipIWR: true, rollOptions: new Set() }, randomID());
+                await applyDamageWithReceipt(actor, { damage: -amount, effectUse, token: token ?? undefined, skipIWR: true, rollOptions: new Set() }, randomID());
                 names.push(actor.name);
             }
             spread.healed = { amount, names };
@@ -4760,6 +4761,8 @@ export class BasicSaveRuntime {
                     damageApplied = true;
                     const receipt = await applyDamageWithReceipt(actor, {
                         damage,
+                        // (Each creature's damage is made for it: a stand and its user, who share Hit Points, still take one spell's once.)
+                        effectUse: `spell:${card.id}:damage`,
                         token: token ?? undefined,
                         skipIWR: false,
                         rollOptions: new Set(state.damage.rollOptions ?? []),
@@ -4849,6 +4852,7 @@ export class BasicSaveRuntime {
                     damageApplied = true;
                     const receipt = await applyDamageWithReceipt(actor, {
                         damage,
+                        effectUse: `spell:${card.id}:${rollId}`,
                         token: token ?? undefined,
                         skipIWR: false,
                         rollOptions: new Set(entry.rollOptions ?? []),
@@ -5233,7 +5237,7 @@ export class BasicSaveRuntime {
                 target.hpBefore = hpValue(actor);
                 target.applicationStatus = "applying";
                 damageApplied = true;
-                const receipt = await applyDamageWithReceipt(actor, { damage: roll, token: token ?? undefined, skipIWR: false,
+                const receipt = await applyDamageWithReceipt(actor, { damage: roll, effectUse: `spell:${card.id}:damage`, token: token ?? undefined, skipIWR: false,
                     rollOptions: new Set(state.damage.rollOptions ?? []), shieldBlockRequest: false }, randomID());
                 target.damageResults = [{ kind: "splash", receipt, formula: roll.formula, multiplier: 1, total: roll.total,
                     instances: damageInstances(roll, { formula: roll.formula, total: roll.total }) }];
@@ -5307,7 +5311,7 @@ export class BasicSaveRuntime {
                     damageApplied = true;
                     if (healing) {
                         const wasDying = isDying(actor);
-                        const receipt = await applyDamageWithReceipt(actor, { damage: -state.allySplit.roll.total, token: token ?? undefined, skipIWR: true,
+                        const receipt = await applyDamageWithReceipt(actor, { damage: -state.allySplit.roll.total, effectUse: `spell:${card.id}:heal`, token: token ?? undefined, skipIWR: true,
                             rollOptions: new Set(), shieldBlockRequest: false }, randomID());
                         target.damageResults = [{ kind: "healing", receipt, formula: state.allySplit.roll.formula, multiplier: -1, total: state.allySplit.roll.total }];
                         const revived = await recoverFromDying(actor, wasDying);
@@ -5336,7 +5340,7 @@ export class BasicSaveRuntime {
                 damageApplied = true;
                 // Healing has no IWR; the receipt records the Hit Points restored.
                 const wasDying = isDying(actor);
-                const receipt = await applyDamageWithReceipt(actor, { damage: -amount, token: token ?? undefined, skipIWR: true,
+                const receipt = await applyDamageWithReceipt(actor, { damage: -amount, effectUse: `spell:${card.id}:heal`, token: token ?? undefined, skipIWR: true,
                     rollOptions: new Set(), shieldBlockRequest: false }, randomID());
                 target.damageResults = [{ kind: "healing", receipt, formula: state.damage.formula, multiplier: -1, total: amount }];
                 // Healed back from Dying: Dying and Unconscious end, Wounded rises (dying-recovery.js).

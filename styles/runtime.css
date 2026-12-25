@@ -25,7 +25,7 @@
 
 .pf2e-auto-save-target {
     padding: 0.35rem;
-    border: 1px solid var(--color-border-light-2, #9996);
+    border: 1px solid var(--color-border);
     border-radius: 3px;
 }
 
@@ -123,7 +123,7 @@
 .pf2e-auto-secondary-result {
     margin-top: 0.35rem;
     padding: 0.3rem;
-    border-left: 3px solid var(--color-border-highlight, #7a7971);
+    border-left: 3px solid var(--color-border);
     background: color-mix(in srgb, currentColor 5%, transparent);
 }
 

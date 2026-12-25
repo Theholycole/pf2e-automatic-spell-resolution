@@ -28,7 +28,7 @@ import { levelTierAt } from "../src/compiler/level-tiers.js";
 import { thrallChargeDice } from "../src/compiler/thrall-summon.js";
 import { makeThralls, destroyThrall, isThrall } from "./thrall-tokens.js";
 import { prophecyValue } from "../src/compiler/prophecy.js";
-import { applyDamageWithReceipt, applyDamageKeepingHidden } from "./native-damage-receipt.js";
+import { applyDamageWithReceipt, applyDamageKeepingHidden, rollUse } from "./native-damage-receipt.js";
 import { isGmOnly, privacy } from "./cast-privacy.js";
 import { ritualStatistic } from "./ritual-statistic.js";
 import { isDying, recoverFromDying, revivedNote } from "./dying-recovery.js";
@@ -1318,7 +1318,7 @@ export class EffectRuntime {
         for (const actor of actors) {
             const token = actor.getActiveTokens?.(true, true)?.[0] ?? undefined;
             const wasDying = isDying(actor);
-            const receipt = await applyDamageWithReceipt(actor, { damage: -roll.total, token, item: itemOrSource, rollOptions: new Set(prepared.context?.options ?? []), skipIWR: false }, randomID());
+            const receipt = await applyDamageWithReceipt(actor, { damage: -roll.total, effectUse: rollUse(roll), token, item: itemOrSource, rollOptions: new Set(prepared.context?.options ?? []), skipIWR: false }, randomID());
             // Back from Dying at 1 HP or more (Wounded unchanged if the spell says so).
             const revived = await recoverFromDying(actor, wasDying, { keepWounded: plan.resolution.healing.noWoundedIncrease === true });
             results.push({ actorUuid: actor.uuid, name: actor.name, healing: receipt.healing, receipt, ...(revived ? { revived } : {}) });
@@ -7037,7 +7037,7 @@ export class EffectRuntime {
         const healed = [];
         for (const token of living) {
             const wasDying = isDying(token.actor);
-            await applyDamageWithReceipt(token.actor, { damage: -roll.total, token: token.document ?? token, item: spell, rollOptions: new Set(["item:trait:healing", "item:trait:vitality"]), skipIWR: false }, randomID());
+            await applyDamageWithReceipt(token.actor, { damage: -roll.total, effectUse: rollUse(roll), token: token.document ?? token, item: spell, rollOptions: new Set(["item:trait:healing", "item:trait:vitality"]), skipIWR: false }, randomID());
             await recoverFromDying(token.actor, wasDying);
             healed.push(token.actor.name);
         }

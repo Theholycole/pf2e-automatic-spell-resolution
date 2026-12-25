@@ -2567,9 +2567,9 @@ async function castCards(actor, message, shape, rider, facts, spell, rank) {
     const results = [];
     if (rider.type === "ally-heal") {
         const casterToken = actor.getActiveTokens?.(true, true)?.[0];
-        const amount = amountAt(rider.amount, rank, Number(actor.level ?? 1));
+        const amount = amountAt(rider.amount, rank, Number(actor.level ?? 1)), effectUse = `spell:${foundry.utils.randomID()}`;
         for (const token of casterToken ? tokensWithin(casterToken, rider.within).filter(token => token.actor !== actor && token.actor.alliance && token.actor.alliance === actor.alliance) : []) {
-            await applyDamageKeepingHidden(token.actor, { damage: -amount, token, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
+            await applyDamageKeepingHidden(token.actor, { damage: -amount, effectUse, token, skipIWR: true, rollOptions: new Set(["item:trait:healing"]) });
             results.push({ label: `${shape.name}: ${token.name} regains ${amount} Hit Points`, status: "applied" });
         }
     } else if (rider.type === "card" && rider.center !== "target") {

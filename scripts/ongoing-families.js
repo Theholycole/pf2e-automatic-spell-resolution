@@ -9,7 +9,7 @@ import { prepareSickenedRecovery,assertSickenedRecovery,finalizeSickenedRecovery
 import { assertRecurringSave, finalizeRecurringSave, recurringControls, recurringObligation } from './recurring-save-recovery.js';
 import { heightenedPlanAt, isExecutableLingeringPlan, validateActorTarget, lingeringExposurePlan, moveSaveExposurePlan } from './basic-save-core.js';
 import { tokenDistance } from './token-distance.js';
-import { applyDamageWithReceipt, applyDamageKeepingHidden } from './native-damage-receipt.js';
+import { applyDamageWithReceipt, applyDamageKeepingHidden, rollUse } from './native-damage-receipt.js';
 import { isDying, recoverFromDying } from './dying-recovery.js';
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from './native-outcome-effects.js';
 import { violentLightEffectMatches } from '../src/compiler/violent-light.js';
@@ -879,7 +879,7 @@ export class OngoingFamilies {
             if (!actor || (healing.living && !livingMode(actor))) continue;
             const wasDying = isDying(actor);
             const token = actor.getActiveTokens?.()?.[0]?.document;
-            await applyDamageWithReceipt(actor, { damage: -healing.amount, token: token ?? undefined, item: (await castSpellFromUuid(record)) ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
+            await applyDamageWithReceipt(actor, { damage: -healing.amount, effectUse: `spell:${record.castId}:stay`, token: token ?? undefined, item: (await castSpellFromUuid(record)) ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
             await recoverFromDying(actor, wasDying);
             healed.push(actor.name);
         }
@@ -1695,7 +1695,7 @@ export class OngoingFamilies {
             roll ??= await new Roll(String(pulse.formula)).evaluate();
             const wasDying = isDying(actor);
             const token = await fromUuid(member.tokenUuid);
-            await applyDamageWithReceipt(actor, { damage: -roll.total, token: token ?? undefined, item: (await castSpellFromUuid(record)) ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
+            await applyDamageWithReceipt(actor, { damage: -roll.total, effectUse: rollUse(roll), token: token ?? undefined, item: (await castSpellFromUuid(record)) ?? undefined, rollOptions: new Set(), skipIWR: false }, randomID());
             await recoverFromDying(actor, wasDying);
             healed.push(member.name);
             if (!record.healedActorUuids.includes(actor.uuid)) record.healedActorUuids.push(actor.uuid);

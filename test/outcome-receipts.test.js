@@ -95,15 +95,18 @@ test("native persistent-only receipt contributes zero and ambiguous concurrent u
     const hooks = new Map();
     globalThis.Hooks = { on(event, fn) { hooks.set(event, fn); return fn; }, off(event) { hooks.delete(event); } };
     globalThis.game = { user: { id: "gm" } };
-    let ambiguous = false;
+    let ambiguous = false, updates = [];
     const actor = { uuid: "Actor.a", async applyDamage({ rollOptions }) {
         if (ambiguous) for (let i = 0; i < ambiguous; i++) hooks.get("updateActor")(this, {}, { damageTaken: 10 }, "gm");
         hooks.get("createChatMessage")({ id: "receipt", flags: { pf2e: {
-            appliedDamage: { uuid: this.uuid, updates: [], persistent: ["condition"] },
+            appliedDamage: { uuid: this.uuid, updates, persistent: ["condition"] },
             context: { type: "damage-taken", options: [...rollOptions] }
         } } });
     } };
     assert.equal((await applyDamageWithReceipt(actor, {}, "step")).damage, 0);
+    updates = [{ path: "system.attributes.hp.value", value: 0 }];
+    assert.equal((await applyDamageWithReceipt(actor, {}, "shared")).damage, 0, "already taken from Hit Points this creature shares");
+    updates = [];
     ambiguous = 1;
     await assert.rejects(applyDamageWithReceipt(actor, {}, "unrelated-update"), /unambiguous/);
     ambiguous = 2;

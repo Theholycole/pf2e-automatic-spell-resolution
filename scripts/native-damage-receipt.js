@@ -27,6 +27,9 @@ const withToken = async (actor, options) => {
 };
 
 let quietSerial = 0;
+const USES = new WeakMap();
+/** One roll's id, for a roll applied to several creatures as a number: with it, a stand and its user, who share Hit Points, count it once. */
+export const rollUse = roll => { if (!USES.has(roll)) USES.set(roll, `spell:${foundry.utils.randomID()}`); return USES.get(roll); };
 /** PF2e's applyDamage with no receipt (Falling Sky's fall, Massacre's backlash), its damage-taken message the GMs' when the token is hidden.
  * (Astra's batch on 2431ec7: those paths called actor.applyDamage directly, so a hidden token's message stayed public.) */
 export async function applyDamageKeepingHidden(actor, given) {
@@ -63,7 +66,8 @@ export async function applyDamageWithReceipt(actor, given, applicationId) {
         await actor.applyDamage({ ...options, rollOptions: new Set([...(options.rollOptions ?? []), ...types, marker]) });
         const message = receipts.length === 1 ? receipts[0] : null;
         const native = message?.flags?.pf2e?.appliedDamage;
-        const healthChanges = native?.updates?.filter(update => /^system\.attributes\.hp\./.test(update.path)) ?? [];
+        // (0: a stand or its user, all of whose damage the other of them already took from the Hit Points they share.)
+        const healthChanges = native?.updates?.filter(update => /^system\.attributes\.hp\./.test(update.path) && update.value !== 0) ?? [];
         // A matching receipt proves completion. Multiple actor updates are ambiguous
         // (for example another client applying damage simultaneously); never guess.
         if (!message || (native && native.uuid !== actor.uuid) || updates.length > 1

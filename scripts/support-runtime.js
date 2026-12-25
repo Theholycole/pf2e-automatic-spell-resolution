@@ -4,7 +4,7 @@
 //   - Sacred Covenant: the pact's Effect on each target; the first time one would drop to 0 Hit Points it stays at 1 (`holdCovenant`), then PF2e's
 //     Effect (the 50 temporary Hit Points for 1 minute), Wounded +1, and immunity until its next daily preparations (`covenantKept`);
 //   - Heartbolt: the bolt (healing, or the save card for undead), then the plume for every other creature within the emanation of the target.
-import { applyDamageWithReceipt } from "./native-damage-receipt.js";
+import { applyDamageWithReceipt, rollUse } from "./native-damage-receipt.js";
 import { isDying, recoverFromDying } from "./dying-recovery.js";
 import { loadNativeEffectTemplate, prepareNativeEffectSource, createNativeEffect } from "./native-outcome-effects.js";
 import { tokenDistance } from "./token-distance.js";
@@ -99,7 +99,7 @@ export async function heartboltPart({ saves, caster, spell, data, phase, token }
         await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: caster }), flavor: `<strong>${escapeHTML(data.spellName)}</strong>: ${escapeHTML(label)}` }).catch(() => null);
         for (const target of targets) {
             const wasDying = isDying(target.actor);
-            await applyDamageWithReceipt(target.actor, { damage: -roll.total, token: target.document ?? target, item: spell, rollOptions: new Set(), skipIWR: false }, foundry.utils.randomID());
+            await applyDamageWithReceipt(target.actor, { damage: -roll.total, effectUse: rollUse(roll), token: target.document ?? target, item: spell, rollOptions: new Set(), skipIWR: false }, foundry.utils.randomID());
             await recoverFromDying(target.actor, wasDying);
         }
         return roll.total;
